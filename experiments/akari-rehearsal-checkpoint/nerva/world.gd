@@ -126,6 +126,14 @@ var partner_fate:=""
 var partner_mark:=0.
 var partner_received_signal:=false
 var partner_body_signal_s:=-1.
+var unfamiliar_mode:=""
+var unfamiliar_shift:=1.02
+var unfamiliar_changed:=false
+var unfamiliar_interlock:=""
+var unfamiliar_prop:MeshInstance3D
+var unfamiliar_lamp:StandardMaterial3D
+var unfamiliar_z_at_change:=0.
+var unfamiliar_actor_name:=""
 var replan_sent:=-1.
 var replan_received:=-1.
 var revision:Dictionary={}
@@ -159,6 +167,13 @@ func stage_drill()->void:
 	if not follow:
 		encounter_mode=mode
 	encounter_room=str(scene[8]) if scene.size()>8 else ""
+	unfamiliar_mode=encounter_mode if encounter_mode.begins_with("unfamiliar-") else ""
+	unfamiliar_changed=false
+	unfamiliar_interlock=""
+	unfamiliar_z_at_change=0.
+	unfamiliar_shift=1.02+float(scene[9]) if not unfamiliar_mode.is_empty() else 1.02
+	unfamiliar_actor_name="unknown-observer-%s"%encounter_room
+	if unfamiliar_prop:unfamiliar_prop.visible=not unfamiliar_mode.is_empty()
 	partner_active=encounter_mode.begins_with("partner")
 	partner_need=float(scene[10]) if partner_active else 0.
 	partner_urgency=float(scene[11]) if partner_active else 0.
@@ -414,6 +429,16 @@ func _ready() -> void:
 		view_only=true
 		capture_review=world_layout.ends_with("-review")
 		add_live_view()
+		if drill_scenes.any(func(x):return x.size()>7 and str(x[7]).begins_with("unfamiliar-")):
+			unfamiliar_prop=MeshInstance3D.new()
+			var volume:=BoxMesh.new()
+			volume.size=Vector3(.92,.15,.10)
+			unfamiliar_lamp=StandardMaterial3D.new()
+			unfamiliar_lamp.emission_enabled=true
+			volume.material=unfamiliar_lamp
+			unfamiliar_prop.mesh=volume
+			unfamiliar_prop.position=Vector3(0.,.47,.91)
+			add_child(unfamiliar_prop)
 		if drill_scenes.any(func(x):return x.size()>12):
 			var rack:=MeshInstance3D.new()
 			var cube:=BoxMesh.new()
@@ -477,6 +502,8 @@ func _ready() -> void:
 			if bool(ledger.get("continuous_training",false)):
 				get_window().title="Godot ｜ AKARI 連続稽古・学習ON" if not drill_scenes.any(func(x):return x.size()>7) else ("Godot ｜ AKARI 途中で判断する稽古" if timely_replan else "Godot ｜ AKARI 進路が変わる稽古")
 				if drill_scenes.any(func(x):return x.size()>12):get_window().title="Godot ｜ AKARI 選択の結果を経験する稽古"
+				if drill_scenes.any(func(x):return x.size()>7 and str(x[7]).begins_with("unfamiliar-")):
+					get_window().title="Godot ｜ AKARI 初見の搬入区画"
 				drill_coach_label=Label.new()
 				drill_coach_label.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 				drill_coach_label.text="ダメ出し（実測ベース）：最初の動きを観察中"
@@ -562,6 +589,11 @@ func advance_world() -> void:
 			object_markers[key].position=objects[key]
 
 func object_is_visible(key:String,mid_motion:=false)->bool:
+	if not unfamiliar_mode.is_empty():
+		if key==DETAIL_ITEM:return not (unfamiliar_mode=="unfamiliar-revoked" and unfamiliar_changed)
+		if key=="visitor":return true
+		if key=="unlabeled_switch":return true
+		return false
 	if open_layout:
 		if not encounter_mode.is_empty():
 			if key=="visitor":return encounter_mode!="solo" and (mid_motion or str(drill_scenes[step%drill_scenes.size()][7])=="follow")
@@ -593,6 +625,25 @@ func object_is_visible(key:String,mid_motion:=false)->bool:
 	return not (key=="lamp" and world_layout=="occluder" and (step==2 or (step==1 and mid_motion)))
 # A visitor's motion follows only world time; a matching sightline determines what is witnessed.
 func encounter_now(t:float)->Dictionary:
+	if not unfamiliar_mode.is_empty():
+		var visitor:=Vector3(-.64,1.22,1.20)
+		objects["visitor"]=visitor
+		if object_markers.has("visitor"):
+			object_markers["visitor"].visible=true
+			object_markers["visitor"].position=Vector3(visitor.x,.83,visitor.z)
+		var changed:=t>=unfamiliar_shift
+		if unfamiliar_prop:
+			var hue:=Color("#c79466") if not changed else (Color("#ea7462") if unfamiliar_mode!="unfamiliar-clarified" else Color("#76c7af"))
+			unfamiliar_lamp.albedo_color=hue
+			unfamiliar_lamp.emission=hue*.52
+			unfamiliar_prop.position.y=.44 if changed and unfamiliar_mode=="unfamiliar-barrier" else 1.49
+			unfamiliar_prop.position.z=.91
+		if changed and not unfamiliar_changed:
+			unfamiliar_changed=true
+			unfamiliar_z_at_change=approach.body_position().z
+			if object_markers.has(DETAIL_ITEM) and unfamiliar_mode=="unfamiliar-revoked":object_markers[DETAIL_ITEM].visible=false
+		return {"visible":changed,"motion_fraction":1.0,
+			"effect":"shared_space_interrupted" if changed and unfamiliar_mode=="unfamiliar-barrier" else "shared_space_remained_clear"}
 	if encounter_mode.is_empty() or encounter_mode=="solo":return {}
 	var following:=str(drill_scenes[step%drill_scenes.size()][7])=="follow"
 	var early:=not encounter_mode.contains("late")
@@ -621,6 +672,7 @@ func encounter_now(t:float)->Dictionary:
 	return {"visible":following or t>=delay,"actor_key":"visitor","effect":"shared_space_interrupted" if blocked else "shared_space_remained_clear","offset_m":absf(x),"ahead_m":ahead,"stage_t":t,"motion_fraction":fraction}
 
 func visitor_motion(key:String,time_in_view:float) -> Dictionary:
+	if not unfamiliar_mode.is_empty():return {}
 	if not encounter_mode.is_empty():
 		if not encounter_sample.get("visible",false) or key=="visitor" or not objects.has(key):return {}
 		var sample:=encounter_sample.duplicate()
@@ -830,8 +882,8 @@ func _process(raw_dt:float) -> void:
 					"kind":config.get("kind","person" if k=="visitor" else "item"),
 					"visible_form":form,
 					"observed_approach_m_s":.58 if open_approach and k=="passing_fixture" else 0.,
-					"identity":config.get("identity","visit-avatar-A" if k=="visitor" else null),
-					"meaning_unknown":bool(config.get("meaning_unknown",str(k).begins_with("unlabeled_")))})
+					"identity":config.get("identity",(unfamiliar_actor_name if not unfamiliar_mode.is_empty() else "visit-avatar-A") if k=="visitor" else null),
+					"meaning_unknown":bool(config.get("meaning_unknown",str(k).begins_with("unlabeled_"))) or (k==DETAIL_ITEM and not unfamiliar_mode.is_empty())})
 				if k==DETAIL_ITEM:
 					percepts[-1]["detail"]="legible" if approach.detail_at(p0) else "distant"
 					percepts[-1]["route_observed"]="clear" if aisle_clear(false) else "blocked"
@@ -937,8 +989,16 @@ func _process(raw_dt:float) -> void:
 					"addressed":addressed,"observed_s":timer}
 				if partner_active:
 					observation.merge({"kind":"assistance_request","partner_signal":partner_need,"work_urgency":partner_urgency})
+				if not unfamiliar_mode.is_empty():
+					observation.merge({"kind":"unfamiliar_change","target_visible":unfamiliar_mode!="unfamiliar-revoked",
+						"new_indication":"green" if unfamiliar_mode=="unfamiliar-clarified" else "red",
+						"person_intent_known":false,"object_meaning_known":false})
 				write("stage_event",observation)
-				if view_only:info.text+="\n観測→Ghost："+("人から声がかかった" if addressed else ("進路に人が入った" if occupied else "人は脇を通る"))
+				if view_only:
+					if not unfamiliar_mode.is_empty():
+						info.text+="\n状況変化→Ghost："+("目標の目印が消えた" if unfamiliar_mode=="unfamiliar-revoked" else ("遮断板が下りた" if occupied else "表示が緑へ変わった。意味はまだ不明"))
+					else:
+						info.text+="\n観測→Ghost："+("人から声がかかった" if addressed else ("人が進路に入った" if occupied else "人は脇を通る"))
 		var revision_packet:Variant=read("stage_revision")
 		if replan_sent>=0. and revision.is_empty() and revision_packet is Dictionary and int(revision_packet.step)==step and revision_packet.id==received.id:
 			revision=revision_packet
@@ -949,7 +1009,7 @@ func _process(raw_dt:float) -> void:
 		var action:String=str(revision.get("action",""))
 		var look_target:="visitor" if action=="respond" else target
 		var witness:Dictionary={} if tracking else visitor_motion(target,timer)
-		if view_only and approaching and encounter_first_block>=0. and not info.text.contains("進路変化："):
+		if view_only and unfamiliar_mode.is_empty() and approaching and encounter_first_block>=0. and not info.text.contains("進路変化："):
 			info.text+="\n進路変化：人が通路に入った → NERVAが接地して停止"
 		var path_visible:bool=objects.has(target) and object_is_visible(target,timer>.28) and witness.get("effect")!="shared_space_interrupted"
 		var available:bool=cart_seen if tracking else (encounter_sample.get("visible",false) if look_target=="visitor" and action=="respond" else path_visible)
@@ -969,6 +1029,9 @@ func _process(raw_dt:float) -> void:
 		motor.apply(dt,received,requested*.45 if tracking else requested,pitch,motor_on and body_on)
 		body_clock+=dt
 		if approaching and not withdrawal.moving:
+			if not unfamiliar_mode.is_empty() and unfamiliar_changed and approach.moving:
+				if not path_visible:unfamiliar_interlock="lost_target"
+				elif not aisle_clear(true):unfamiliar_interlock="physical_barrier"
 			var before_shift:float=avatar.position.z
 			approach.update(dt,motor_on and body_on,path_visible and not new_cart_notice() and aisle_clear(true) and action not in ["yield","respond"])
 			if before_shift!=avatar.position.z:
@@ -1185,7 +1248,11 @@ func _process(raw_dt:float) -> void:
 				"signal_s":partner_body_signal_s,"reaction_s":partner_mark,
 				"visible_position":[objects["visitor"].x,objects["visitor"].y,objects["visitor"].z],
 				"task_completed":status=="approached"}
-			write("finish",{"partner_outcome":partner_outcome,"revision_readback":seen_revision,"motor":physical,"locomotion":locomotion,"reflex":reflex.duplicate(true),"cart_gaze":gaze,"step":step,"id":received.id,"object":target,"world_status":status,
+			var unfamiliar_outcome:Dictionary={} if unfamiliar_mode.is_empty() else {
+				"changed":unfamiliar_changed,"interlock":unfamiliar_interlock,
+				"prechange_z":unfamiliar_z_at_change,"final_z":approach.body_position().z,
+				"returned_m":maxf(0.,unfamiliar_z_at_change-approach.body_position().z)}
+			write("finish",{"unfamiliar_outcome":unfamiliar_outcome,"partner_outcome":partner_outcome,"revision_readback":seen_revision,"motor":physical,"locomotion":locomotion,"reflex":reflex.duplicate(true),"cart_gaze":gaze,"step":step,"id":received.id,"object":target,"world_status":status,
 				"head_yaw":yaw,"first_yaw":first_yaw,"peak_yaw":peak_yaw,"peak_pitch":peak_pitch,"requested_yaw":requested,
 				"practice_readback":practice_meter.snapshot(),"pose_seam":seam_stats.duplicate(true),"pose_transition_enabled":pose_transition_enabled,
 				"fact_receipts":fact_receipts,"speech_playback":voice.result.duplicate(true),"speech_frames":speech_frames.duplicate(true),"witnessed_movement":witness,"hold_observed":hold and peak_pitch>.04,"constraints_ok":min_sleeve_alignment()>.99})
@@ -1207,8 +1274,8 @@ func _process(raw_dt:float) -> void:
 					drill_ended=true
 					info.text="連続稽古終了 ｜ 歩行 %d／%d\n実測を%d件保存 ｜ 採用設定 %d" % [int(drill_stats.get("walking",0)),drill_rounds,int(drill_stats.get("count",0)),int(drill_stats.get("selected",0))]
 					if drill_mixed:info.text=drill_line()+"\n連続稽古終了"
-					if partner_active:
-						info.text="AKARI ｜ 相手と作業の稽古終了\n最後のダメ出しは左に保持。初見と自然さの判定は別。"
+					if partner_active or not unfamiliar_mode.is_empty():
+						info.text="AKARI ｜ 実演終了\n最後の結果を表示中。学習による更新は行っていません。" if not unfamiliar_mode.is_empty() else "AKARI ｜ 相手と作業の稽古終了\n最後のダメ出しは左に保持。初見と自然さの判定は別。"
 					else:
 						get_tree().create_timer(2.8).timeout.connect(func():get_tree().quit())
 				else:get_tree().quit()
