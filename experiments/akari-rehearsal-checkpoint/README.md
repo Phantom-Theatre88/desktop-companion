@@ -21,3 +21,13 @@ python3 run_checkpoint.py
 ```
 
 画面なしの検証は `python3 run_checkpoint.py --headless`。実行結果はローカルの `local-runs/` だけに保存する。
+
+## 相手のいる稽古
+
+仮義体の合図に相手役が反応し、結果がGhostの選択を変える。既知の同条件の比較で、2件の実際の経験を得た後だけ作業継続から合図に変わった。NERVAの上達、初見と自然さの合否とは別。
+
+- 実演: \`python3 nerva/rehearsal_partner.py local-runs/partner-visible\`
+- 同条件の対照試験: \`python3 nerva/rehearsal_partner.py --check local-runs/partner-check\`
+- 本実演で保存した6件の仮想対人傾向を読み込んで続きから: \`python3 nerva/rehearsal_partner.py --resume-checkpoint local-runs/partner-resumed\`
+
+\`partner-learned.json\` は仮想場面の匿名傾向だけで、個人の記憶・接続情報・実行ログを含まない。既存の公開チェックポイントは維持する。

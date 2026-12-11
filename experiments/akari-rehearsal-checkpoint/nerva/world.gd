@@ -118,6 +118,14 @@ var encounter_first_block:=-1.
 var encounter_block_z:=0.
 var timely_replan:=false
 var frozen_review:=false
+var partner_active:=false
+var partner_need:=0.
+var partner_urgency:=0.
+var partner_window:=0.
+var partner_fate:=""
+var partner_mark:=0.
+var partner_received_signal:=false
+var partner_body_signal_s:=-1.
 var replan_sent:=-1.
 var replan_received:=-1.
 var revision:Dictionary={}
@@ -151,6 +159,14 @@ func stage_drill()->void:
 	if not follow:
 		encounter_mode=mode
 	encounter_room=str(scene[8]) if scene.size()>8 else ""
+	partner_active=encounter_mode.begins_with("partner")
+	partner_need=float(scene[10]) if partner_active else 0.
+	partner_urgency=float(scene[11]) if partner_active else 0.
+	partner_window=float(scene[12]) if partner_active else 0.
+	partner_fate=""
+	partner_mark=0.
+	partner_received_signal=false
+	partner_body_signal_s=-1.
 	encounter_sample={}
 	replan_sent=-1.
 	replan_received=-1.
@@ -398,6 +414,16 @@ func _ready() -> void:
 		view_only=true
 		capture_review=world_layout.ends_with("-review")
 		add_live_view()
+		if drill_scenes.any(func(x):return x.size()>12):
+			var rack:=MeshInstance3D.new()
+			var cube:=BoxMesh.new()
+			cube.size=Vector3(.47,.96,.33)
+			var material:=StandardMaterial3D.new()
+			material.albedo_color=Color("#759481")
+			cube.material=material
+			rack.mesh=cube
+			rack.position=Vector3(.96,.48,1.76)
+			add_child(rack)
 		if approach:
 			for child in get_children():
 				if child is Camera3D:
@@ -450,6 +476,7 @@ func _ready() -> void:
 			if ledger.has("comparison_label"):get_window().title=str(ledger.comparison_label)
 			if bool(ledger.get("continuous_training",false)):
 				get_window().title="Godot ｜ AKARI 連続稽古・学習ON" if not drill_scenes.any(func(x):return x.size()>7) else ("Godot ｜ AKARI 途中で判断する稽古" if timely_replan else "Godot ｜ AKARI 進路が変わる稽古")
+				if drill_scenes.any(func(x):return x.size()>12):get_window().title="Godot ｜ AKARI 選択の結果を経験する稽古"
 				drill_coach_label=Label.new()
 				drill_coach_label.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 				drill_coach_label.text="ダメ出し（実測ベース）：最初の動きを観察中"
@@ -577,6 +604,13 @@ func encounter_now(t:float)->Dictionary:
 	var crosses:=encounter_mode.begins_with("cross")
 	var x:=side*lerpf(1.10,.04 if crosses else .49,fraction)
 	var z:float=(.96 if early else 1.03)+variant*.17
+	if partner_active:
+		z=1.13
+		x=side*lerpf(1.04,.37,fraction)
+		if not partner_fate.is_empty():
+			var u:=smoothstep(0.,.60,t-partner_mark)
+			x=side*lerpf(.37,.88 if partner_fate=="joined_at_rack" else 1.78,u)
+			z=lerpf(1.13,1.54 if partner_fate=="joined_at_rack" else .90,u)
 	var person:=Vector3(x,1.22,z)
 	objects["visitor"]=person
 	if object_markers.has("visitor"):
@@ -899,8 +933,11 @@ func _process(raw_dt:float) -> void:
 			# Ambient movement must reach a readable position first; an address is observed as it happens.
 			if (addressed and not encounter_mode.contains("cross")) or occupied or float(encounter_sample.get("motion_fraction",0.))>.94:
 				replan_sent=timer
-				write("stage_event",{"step":step,"id":received.id,"path":"occupied" if occupied else "clear",
-					"addressed":addressed,"observed_s":timer})
+				var observation:Dictionary={"step":step,"id":received.id,"path":"occupied" if occupied else "clear",
+					"addressed":addressed,"observed_s":timer}
+				if partner_active:
+					observation.merge({"kind":"assistance_request","partner_signal":partner_need,"work_urgency":partner_urgency})
+				write("stage_event",observation)
 				if view_only:info.text+="\n観測→Ghost："+("人から声がかかった" if addressed else ("進路に人が入った" if occupied else "人は脇を通る"))
 		var revision_packet:Variant=read("stage_revision")
 		if replan_sent>=0. and revision.is_empty() and revision_packet is Dictionary and int(revision_packet.step)==step and revision_packet.id==received.id:
@@ -1047,11 +1084,25 @@ func _process(raw_dt:float) -> void:
 			revised_nod=maxf(revised_nod,absf(actual_pitch-revised_pitch_start))
 		if action=="respond" and timer-replan_received>.30 and motor_on and body_on:
 			revised_look=minf(revised_look,absf(yaw-requested))
+		if partner_active and replan_sent>=0. and partner_fate.is_empty():
+			# The partner sees a physical signal, not Ghost's action label.
+			var gesture_seen:=revised_nod>.075 and revised_look<.36 and motor_on and body_on
+			if gesture_seen and timer<replan_sent+partner_window:
+				partner_fate="joined_at_rack"
+				partner_received_signal=true
+				partner_body_signal_s=timer
+			elif timer>=replan_sent+partner_window:
+				partner_fate="left_for_other_help"
+			if not partner_fate.is_empty():
+				partner_mark=timer
+				if view_only:info.text+="\n相手の結果："+("合図を受けて機材棚へ来た" if partner_received_signal else "別の人を探しに行った")
 		var regular_done:bool=not tracking and (timer>=.96 or new_cart_notice() and received.get("speech",[]).is_empty() and timer>=.35)
 		if timely_replan and not encounter_mode.is_empty() and received.intent not in ["sleep","drowsy","protective_hold"]:
 			if replan_sent<0.:regular_done=regular_done and timer>=1.7
 			elif revision.is_empty():regular_done=regular_done and timer>=replan_sent+1.15
 			else:regular_done=regular_done and timer>=replan_received+.70
+		if partner_active and replan_sent>=0.:
+			regular_done=regular_done and not partner_fate.is_empty() and timer>=partner_mark+.68
 		if (track_done or regular_done) and not voice.active() and (not approaching or not approach.moving) and (not withdrawal or not withdrawal.moving):
 			var status:="idle"
 			if target!="":
@@ -1129,7 +1180,12 @@ func _process(raw_dt:float) -> void:
 				RenderingServer.frame_post_draw.connect(func():
 					get_viewport().get_texture().get_image().save_png(dir.path_join(final_frame)),CONNECT_ONE_SHOT)
 			var seen_revision:Dictionary={} if revision.is_empty() else {"action":action,"observed_s":replan_sent,"applied_s":replan_received,"nod_rad":revised_nod,"look_error_rad":revised_look}
-			write("finish",{"revision_readback":seen_revision,"motor":physical,"locomotion":locomotion,"reflex":reflex.duplicate(true),"cart_gaze":gaze,"step":step,"id":received.id,"object":target,"world_status":status,
+			var partner_outcome:Dictionary={} if not partner_active or partner_fate.is_empty() else {
+				"partner":partner_fate,"body_signal_observed":partner_received_signal,
+				"signal_s":partner_body_signal_s,"reaction_s":partner_mark,
+				"visible_position":[objects["visitor"].x,objects["visitor"].y,objects["visitor"].z],
+				"task_completed":status=="approached"}
+			write("finish",{"partner_outcome":partner_outcome,"revision_readback":seen_revision,"motor":physical,"locomotion":locomotion,"reflex":reflex.duplicate(true),"cart_gaze":gaze,"step":step,"id":received.id,"object":target,"world_status":status,
 				"head_yaw":yaw,"first_yaw":first_yaw,"peak_yaw":peak_yaw,"peak_pitch":peak_pitch,"requested_yaw":requested,
 				"practice_readback":practice_meter.snapshot(),"pose_seam":seam_stats.duplicate(true),"pose_transition_enabled":pose_transition_enabled,
 				"fact_receipts":fact_receipts,"speech_playback":voice.result.duplicate(true),"speech_frames":speech_frames.duplicate(true),"witnessed_movement":witness,"hold_observed":hold and peak_pitch>.04,"constraints_ok":min_sleeve_alignment()>.99})
@@ -1151,7 +1207,10 @@ func _process(raw_dt:float) -> void:
 					drill_ended=true
 					info.text="連続稽古終了 ｜ 歩行 %d／%d\n実測を%d件保存 ｜ 採用設定 %d" % [int(drill_stats.get("walking",0)),drill_rounds,int(drill_stats.get("count",0)),int(drill_stats.get("selected",0))]
 					if drill_mixed:info.text=drill_line()+"\n連続稽古終了"
-					get_tree().create_timer(2.8).timeout.connect(func():get_tree().quit())
+					if partner_active:
+						info.text="AKARI ｜ 相手と作業の稽古終了\n最後のダメ出しは左に保持。初見と自然さの判定は別。"
+					else:
+						get_tree().create_timer(2.8).timeout.connect(func():get_tree().quit())
 				else:get_tree().quit()
 			else:
 				phase=0

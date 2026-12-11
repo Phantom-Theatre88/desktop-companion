@@ -47,6 +47,24 @@ class EmbodiedGhost(GoalGhost):
         # Only observations cross the boundary; the director does not specify an action.
         path=event.get("path")
         addressed=event.get("addressed") is True
+        if event.get("kind")=="assistance_request":
+            if path!="clear" or not addressed:raise ValueError("invalid assistance observation")
+            need=float(event["partner_signal"])
+            urgency=float(event["work_urgency"])
+            if not (0<=need<=1 and 0<=urgency<=1):raise ValueError("invalid signal")
+            mode="task_urgent" if urgency>=.70 else ("partner_urgent" if need>=.70 else "competing_goals")
+            moving=original["intent"]=="approach"
+            scores={"keep_goal":.43+.32*urgency+(.07 if moving else 0.),
+                    "respond":.32+.25*need+.13*self.runtime.social+.06*self.runtime.attention}
+            prior={}
+            for k,v in list(scores.items()):
+                e=self.memory.trend(None,"partner_choice:"+k,mode,at) or {}
+                pos,neg=e.get("positive",0.),e.get("adverse",0.)
+                prior[k]={"positive":pos,"adverse":neg}
+                scores[k]=v+.30*(pos-neg)/(1.+pos+neg)
+            choice=max(scores,key=scores.get)
+            return {"step":original["step"],"id":original["id"],"action":choice,"observation_key":mode,
+                    "domain":"assistance","prior":prior,"scores":{k:round(v,3) for k,v in scores.items()}}
         if path not in ("clear","occupied"):raise ValueError("invalid observed route")
         mode=("occupied" if path=="occupied" else "clear")+(":addressed" if addressed else ":ambient")
         if original["intent"] in ("sleep","drowsy","protective_hold"):
@@ -73,6 +91,21 @@ class EmbodiedGhost(GoalGhost):
         if not body.get("constraints_ok") or result.get("action")!=d["action"]:
             return False
         action=d["action"]
+        if d.get("domain")=="assistance":
+            reaction=body.get("partner_outcome",{})
+            fate=reaction.get("partner")
+            if fate not in {"joined_at_rack","left_for_other_help"}:return False
+            if action=="respond" and not reaction.get("body_signal_observed"):
+                # Failed physical delivery is evidence for NERVA, not evidence that Ghost chose wrong.
+                return False
+            # An urgent inspection may be more important than a lost opportunity to help.
+            task_was_urgent=interrupt["observation"]["work_urgency"]>=.70
+            completed=body.get("world_status")=="approached"
+            ok=(fate=="joined_at_rack" and not task_was_urgent) or (task_was_urgent and completed)
+            event=SemanticEvent(d["id"]+"-partner","partner_choice:"+action,at)
+            state=HeartSnapshot(self.runtime.mood,self.runtime.comfort,self.runtime.elapsed_ms)
+            self.record(event,state,situation=d["observation_key"],outcome="positive" if ok else "adverse",facts=fate)
+            return True
         if action=="respond":
             ok=result.get("nod_rad",0)>.075 and result.get("look_error_rad",99)<.30
         elif action=="yield" and body.get("locomotion"):

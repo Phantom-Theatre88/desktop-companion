@@ -37,7 +37,7 @@ def ask_when_needed(ghost,brain,seen,stamp):
             label=thing['id']
             return brain.ask(subject,f'稽古場の観測で {label} が見えた。今ある観察だけで意味が分かるか。根拠と不明点を分けて教えて。')
     return None
-async def living(folder,*,cycles=0,visible=False,control=None,accelerated=False,capture=False,continuous=False,world_base=None,embodied=False,mouth_review=False,speech_cut_after=None,practice_mode="off",practice_demo=False,practice_scenes=None,practice_progress=None,practice_feet_view=False,practice_target=None,practice_jointed_arms=False,practice_open_stride=False,practice_torso_counter=False,practice_mixed=False,practice_class=MotorPractice,practice_live=False,practice_replan=False,assessment=False):
+async def living(folder,*,cycles=0,visible=False,control=None,accelerated=False,capture=False,continuous=False,world_base=None,embodied=False,mouth_review=False,speech_cut_after=None,practice_mode="off",practice_demo=False,practice_scenes=None,practice_progress=None,practice_feet_view=False,practice_target=None,practice_jointed_arms=False,practice_open_stride=False,practice_torso_counter=False,practice_mixed=False,practice_class=MotorPractice,practice_live=False,practice_replan=False,assessment=False,review_hold_s=0):
     folder.mkdir(mode=0o700,parents=True,exist_ok=True)
     mutex=(folder/'session.lock').open('a')
     try:fcntl.flock(mutex,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -229,7 +229,7 @@ async def living(folder,*,cycles=0,visible=False,control=None,accelerated=False,
             if wait_task and wait_task.done():wait_task.result()
         if wait_task:await asyncio.wait_for(wait_task,8)
         if practice_scenes and visible and not interactive:
-            try:await asyncio.wait_for(app.wait(),4.2)
+            try:await asyncio.wait_for(app.wait(),max(4.2,review_hold_s))
             except TimeoutError:pass
         return {'process':os.getpid(),'run':run,'steps':step,'brain':brain.stats,'restore_ms':g.resume_gap,
                 'trace':[json.loads(x['data']) for x in db.execute('SELECT data FROM live_trace WHERE run=? ORDER BY step',(run,))]}
