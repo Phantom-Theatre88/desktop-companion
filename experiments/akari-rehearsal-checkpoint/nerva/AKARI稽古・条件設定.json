@@ -1,0 +1,21 @@
+{
+  "opening": "rested",
+  "default": {},
+  "by_scene": {
+    "practice-deadline": {
+      "body_condition": "前の作業で疲れ気味",
+      "preceding": "続けて作業をしてひと息ついていない",
+      "heart": {
+        "sleepiness": 0.24,
+        "attention": 0.42
+      }
+    },
+    "practice-evidence": {
+      "preceding": "初めて入る作業場所。まだ札と機材の関係が分からない",
+      "heart": {
+        "curiosity": 0.71,
+        "comfort": 0.42
+      }
+    }
+  }
+}

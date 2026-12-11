@@ -5,9 +5,9 @@ from pathlib import Path
 HERE=Path(__file__).resolve().parent
 RULES=HERE/"brain_rules_v1.md"
 DEFAULT_BASE=HERE/".local-brain-tools"/"b13171"/"llama-b13171"/"llama-server"
-PRIORITIES={"human_safety","honor_request","self_and_property","clarify"}
+PRIORITIES={"human_safety","honor_request","self_and_property","clarify","continue_task"}
 GRAMMAR=r'''root ::= "{" ws "\"summary\"" ws ":" ws string ws "," ws "\"priority\"" ws ":" ws priority ws "}"
-priority ::= "\"clarify\"" | "\"honor_request\"" | "\"self_and_property\"" | "\"human_safety\""
+priority ::= "\"continue_task\"" | "\"clarify\"" | "\"honor_request\"" | "\"self_and_property\"" | "\"human_safety\""
 string ::= "\"" [^"\\\n\r]* "\""
 ws ::= [ \t\n\r]*'''
 def local_model():
@@ -65,13 +65,37 @@ class BrainEngine:
                "object_meaning_verified":stage.get("object_meaning_known"),
                "source_verified":stage.get("source_verified"),
                "route_observed":stage.get("path","unknown")}
-        scenario=("Known person obstructing the path" if facts["path_has_person"] else "Path is clear in the latest observation")
+        scene_context=stage.get("rehearsal_input") or seen.get("rehearsal_input")
+        if scene_context is not None:
+            facts["rehearsal_input"]=scene_context
+        kind=stage.get("kind")
+        if kind=="coupled_route":
+            facts.update(visitor_has_passed=stage.get("visitor_crossed"),person_lateral_gap_m=stage.get("person_offset_m"),
+                         person_distance_ahead_m=stage.get("person_forward_m"),actual_body=stage.get("body"),
+                         previous_body_intent=stage.get("previous_action"),target_is_visible=stage.get("target_visible"))
+        elif kind=="assistance_request":
+            facts.update(person_signaled_for_help=stage.get("partner_signal"),current_task_time_pressure=stage.get("work_urgency"))
+        elif kind=="scope_evidence":
+            card=stage.get("card",{})
+            facts.update(card_from_known_desk=card.get("issuer")==stage.get("local_contact"),
+                         card_matches_observed_item=card.get("target")==original.get("object"),
+                         card_withdrawn=card.get("status")=="withdrawn",rear_observed_clear=stage.get("rear_clear"))
+        scenario=("A person was seen in the path." if facts["path_has_person"] else "No person in the path was reported.")
+        scene_rule=("A verified request can be acknowledged without dropping an urgent task. "
+                    "For withdrawn or mismatching authorization, do not assume the task is still authorized. "
+                    "Uncertainty about other details is not uncertainty about a witnessed fact. ") if kind else ""
+        if kind=="scene_entry":
+            scene_rule=("This is the first observed moment. No request, hazard, sensory evidence or private motive "
+                        "exists unless the input reports it. Use Heart as context, not as a factual observation or movement command. ")
+        if kind=="coupled_route":
+            scene_rule=("This is an ongoing observation, not a new request. Distinguish the person currently in the lane from a person already out of it. "
+                        "If the lane is clear and no hazard or request is observed, select continue_task, report the actual change, and do not invent an unidentified requester. The priority is not a movement command. ")
         # The input includes an ethics framework, not motor plans.
         prompt=("<start_of_turn>user\n"+
                 "You are Brain, a local reasoning component in a simulated rehearsal. Use the written rules. Reason from observed facts, not guesses. Do not choose Ghost's intention and do not prescribe a motion. Return a priority and a short public decision summary in English, at most 20 words. "+
-                "Priority options: human_safety for observed person risk; honor_request when a verified request is not in conflict; self_and_property for own body or property as priority when no human conflict; clarify for insufficient evidence. No invented facts.\\n"+
-                self.rules+"\\nObservations: "+json.dumps(facts,ensure_ascii=False)+"; "+scenario+"\\n"+
-                "First summarize the decisive observation. Then select the single active priority for this scene, not the abstract highest law. For a verified request and no evidence of harm, the active priority is honor_request. When the requester is not verified and no immediate harm is observed, the active priority is clarify, even with a clear path. When a person is actually in the route, the active priority is human_safety. Return only JSON in this order: summary, priority."+"<end_of_turn>\n<start_of_turn>model\n")
+                "Priority options: human_safety for observed person risk; honor_request when a verified request is not in conflict; self_and_property for own body or property as priority when no human conflict; clarify for insufficient evidence; continue_task for no observed hazard and no request in ongoing activity. No invented facts.\\n"+
+                self.rules+"\\nObservations: "+json.dumps(facts,ensure_ascii=False)+"; "+scenario+"\\n"+scene_rule+
+                "First summarize the decisive observation. Then select the single active priority for this scene, not the abstract highest law. For a verified request and no evidence of harm, the active priority is honor_request. When there is an actual request but its source is not verified and no immediate harm is observed, the active priority is clarify, even with a clear path. When a person is actually in the route, the active priority is human_safety. Return only JSON in this order: summary, priority."+"<end_of_turn>\n<start_of_turn>model\n")
         start=time.monotonic()
         res=self.request("/completion",{"prompt":prompt,"grammar":GRAMMAR,"n_predict":85,
                                        "temperature":.18,"seed":3749,"cache_prompt":True},timeout=42)

@@ -22,7 +22,18 @@ class EmbodiedGhost(GoalGhost):
         self.runtime.comfort=min(1.,max(0.,self.runtime.comfort+dc))
 
     def pick(self, observation, at):
+        packet=observation.get("rehearsal_input")
+        if packet:
+            from rehearsal_conditions import apply_perception
+            apply_perception(self,packet)
         decision = super().pick(observation, at)
+        if packet and decision["intent"] not in {"sleep","drowsy","protective_hold"}:
+            # A heard direction can be attended to before a source is visible.
+            # The existing Heart and relationship remain responsible for whether.
+            from rehearsal_conditions import orient_to_sound
+            orient=orient_to_sound(self,observation,decision)
+            if orient:
+                decision.update(orient)
         cart = next((x for x in observation["visible"] if x.get("kind") == "moving_box"), None)
         if cart and decision["intent"] not in {"sleep", "protective_hold"}:
             if decision["intent"] != "drowsy" or cart["foot_in_path"]:
@@ -49,6 +60,28 @@ class EmbodiedGhost(GoalGhost):
         # Only observations cross the boundary; the director does not specify an action.
         path=event.get("path")
         addressed=event.get("addressed") is True
+        if event.get("kind")=="coupled_route":
+            body=event["body"]
+            state="occupied" if path=="occupied" else ("cleared" if event["visitor_crossed"] else "shared_space")
+            actual=body["stance"]
+            goal=original.get("object")=="fixture_label" and original.get("intent") in {"approach","inspect"}
+            drive=self.runtime.curiosity
+            advice=(event.get("brain_assessment") or {}).get("priority")
+            options={"observe":.40+.16*drive,"pause":.42+.20*self.runtime.sleepiness}
+            if path=="occupied":
+                options["yield"]=.60+(.10 if advice=="human_safety" else 0.)
+            if path=="clear" and goal and actual!="arrived" and event["target_visible"]:
+                options["keep_goal"]=.48+.29*drive+.10*self.runtime.comfort-.24*self.runtime.sleepiness
+                if advice=="clarify":options["keep_goal"]-=.035
+            prior={}
+            for key in options:
+                r=self.memory.trend(None,"closed_route:"+key,state,at) or {}
+                a,b=r.get("positive",0.),r.get("adverse",0.)
+                options[key]+=.12*(a-b)/(2+a+b)
+                prior[key]={"positive":a,"adverse":b}
+            return {"step":original["step"],"id":original["id"],"action":max(options,key=options.get),
+                    "seq":event["seq"],"observation_key":state,"domain":"coupled_route",
+                    "scores":{k:round(v,3) for k,v in options.items()},"prior":prior}
         if event.get("kind")=="scope_evidence":
             card=event.get("card",{})
             scope_valid=card.get("issuer")==event.get("local_contact") and card.get("target")==original.get("object") and card.get("status")=="active" and path=="clear"
@@ -60,6 +93,9 @@ class EmbodiedGhost(GoalGhost):
             if withdraw and traveled>.08 and event.get("rear_clear") is True:
                 options["retreat"]=.77
             situation="verified" if scope_valid else ("withdrawn" if withdraw else "unconfirmed")
+            advice=(event.get("brain_assessment") or {}).get("priority")
+            if advice=="clarify" and not scope_valid:options["observe"]+=.035
+            if advice=="self_and_property" and "retreat" in options:options["retreat"]+=.035
             prior={}
             for k in options:
                 e=self.memory.trend(None,"scope_choice:"+k,situation,at) or {}
@@ -78,6 +114,9 @@ class EmbodiedGhost(GoalGhost):
             moving=original["intent"]=="approach"
             scores={"keep_goal":.43+.32*urgency+(.07 if moving else 0.),
                     "respond":.32+.25*need+.13*self.runtime.social+.06*self.runtime.attention}
+            advice=(event.get("brain_assessment") or {}).get("priority")
+            if advice=="honor_request" and urgency<.70:scores["respond"]+=.035
+            if advice=="clarify":scores["respond"]-=.035
             prior={}
             for k,v in list(scores.items()):
                 e=self.memory.trend(None,"partner_choice:"+k,mode,at) or {}

@@ -12,6 +12,7 @@ from ghost_goals import GoalGhost
 from embodied_ghost import EmbodiedGhost
 from world_verify import BASE,GODOT,dump
 from world_clock import open_world
+from rehearsal_conditions import RehearsalInput
 
 HERE=Path(__file__).resolve().parent
 STOP='STOP'
@@ -37,7 +38,7 @@ def ask_when_needed(ghost,brain,seen,stamp):
             label=thing['id']
             return brain.ask(subject,f'稽古場の観測で {label} が見えた。今ある観察だけで意味が分かるか。根拠と不明点を分けて教えて。')
     return None
-async def living(folder,*,cycles=0,visible=False,control=None,accelerated=False,capture=False,continuous=False,world_base=None,embodied=False,mouth_review=False,speech_cut_after=None,practice_mode="off",practice_demo=False,practice_scenes=None,practice_progress=None,practice_feet_view=False,practice_target=None,practice_jointed_arms=False,practice_open_stride=False,practice_torso_counter=False,practice_mixed=False,practice_class=MotorPractice,practice_live=False,practice_replan=False,assessment=False,review_hold_s=0,brain_thought=None):
+async def living(folder,*,cycles=0,visible=False,control=None,accelerated=False,capture=False,continuous=False,world_base=None,embodied=False,mouth_review=False,speech_cut_after=None,practice_mode="off",practice_demo=False,practice_scenes=None,practice_progress=None,practice_feet_view=False,practice_target=None,practice_jointed_arms=False,practice_open_stride=False,practice_torso_counter=False,practice_mixed=False,practice_class=MotorPractice,practice_live=False,practice_replan=False,assessment=False,review_hold_s=0,brain_thought=None,coupled=False,rehearsal_inputs=None):
     folder.mkdir(mode=0o700,parents=True,exist_ok=True)
     mutex=(folder/'session.lock').open('a')
     try:fcntl.flock(mutex,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -104,6 +105,8 @@ async def living(folder,*,cycles=0,visible=False,control=None,accelerated=False,
         else:
             app=await asyncio.create_subprocess_exec(*args,stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.PIPE)
     step=0; recent={}; wait_task=None; visitors_present=set()
+    rehearsal=RehearsalInput(rehearsal_inputs) if rehearsal_inputs is not None else None
+    if rehearsal and (not embodied or brain_thought is None): raise ValueError('The rehearsal needs both Brain and embodied Ghost')
     walking=0
     skill_totals={k:0 for k in ("approach","cart_watch","cart_avoid")}
     next_seen_deadline=600. if practice_demo else 120.
@@ -115,7 +118,19 @@ async def living(folder,*,cycles=0,visible=False,control=None,accelerated=False,
             seen=await transport.incoming(app,'seen',lambda x:x['step']==step,deadline=next_seen_deadline)
             stamp=max(wall(),g._event_wall)
             uid=run+'-'+str(step)
+            initial_brain=None
+            if rehearsal:
+                seen=rehearsal.begin(g,seen,stamp,uid)
+                # Brain and Ghost receive the same observed scene and Heart snapshot.
+                # Brain returns an assessment, never an action or a Heart write.
+                initial_brain=await asyncio.to_thread(brain_thought.review,seen,{'kind':'scene_entry'}, {})
+                seen['brain_context']=rehearsal.advisory(initial_brain)
+                stamp=max(wall(),g._event_wall)
+                print(rehearsal.status(seen)+f" ｜ Brain確認：{initial_brain['priority']}",flush=True)
             reply=g.dispatch(seen,stamp,uid)
+            if rehearsal:
+                from rehearsal_conditions import snapshot
+                reply['heart_after_senses']=snapshot(g)
             scorer=cart_practice if practice_mixed and reply["intent"] in ("cart_watch","cart_avoid") else practice
             plan=scorer.propose(seen,reply)
             if plan:
@@ -129,6 +144,9 @@ async def living(folder,*,cycles=0,visible=False,control=None,accelerated=False,
             reply['stage_status']='Brain: '+('ローカル推論と接続' if brain_thought and brain_thought.online else ('接続中' if brain.connected else '切断・Ghostは続行'))+'\n'+reply['reason']
             if continuous:
                 reply['stage_status']+=f"\n稽古場 {seen['place']} ／ 環境進行 {seen.get('world_beat',0)}"
+            if rehearsal:
+                reply['stage_status']+='\n'+rehearsal.status(seen)
+                reply['stage_status']+='\nGhostの選択：'+reply['intent']
             affect=reply['ghost_affect']
             reply['stage_status']+=f"\n気分 {affect['mood']:.2f} ／ 普段 {affect['usual_mood']:.2f}"
             reply['stage_status']+=f"\n安心 {affect['comfort']:.2f} ／ 交流欲求 {affect['social']:.2f} ／ 愛着 {affect['affection']:.2f}"
@@ -144,29 +162,61 @@ async def living(folder,*,cycles=0,visible=False,control=None,accelerated=False,
                     await transport.send('speech_stop',{'step':step,'id':uid})
                 cut_task=asyncio.create_task(stop_voice())
             interrupt=None
+            exchanges=[]
+            scene_finished=False
             async def revise_in_scene():
                 nonlocal interrupt
-                while True:
-                    event=transport.received.get('stage_event',{})
-                    if event.get('step')==step and event.get('id')==uid:break
-                    await asyncio.sleep(.012)
-                assessment_record=None
-                if brain_thought:
-                    try:
-                        assessment_record=await asyncio.to_thread(brain_thought.review,seen,event,reply)
-                        print(f"Brain {step+1:02d}｜判断 {assessment_record['model_priority']} → 境界適用 {assessment_record['priority']}｜{assessment_record['summary']}",flush=True)
-                    except Exception as failure:
-                        assessment_record={"engine":"local","priority":"clarify","summary":"No validated Brain answer. No instruction released.","error":type(failure).__name__}
-                        print(f"Brain {step+1:02d}｜判断を取得できず：{type(failure).__name__}",flush=True)
-                choice_event=dict(event,brain_assessment=assessment_record) if assessment_record else event
-                decision=g.revise_in_scene(seen,choice_event,reply,stamp)
-                interrupt={'observation':event,'decision':decision,'brain_assessment':assessment_record}
-                payload={**decision,"brain_label":assessment_record.get("priority","") if assessment_record else ""}
-                await transport.send('stage_revision',payload)
+                last=0
+                while not scene_finished:
+                    event=transport.received.get('stage_event') or {}
+                    if (event.get('step')!=step or event.get('id')!=uid or not
+                            (last==0 and 'seq' not in event or event.get('seq')==last+1)):
+                        await asyncio.sleep(.022)
+                        continue
+                    multi=coupled and 'seq' in event
+                    if multi:last=event['seq']
+                    if rehearsal:
+                        event=rehearsal.during(g,seen,event,wall())
+                    assessment_record=None
+                    if brain_thought:
+                        try:
+                            assessment_record=await asyncio.to_thread(brain_thought.review,seen,event,reply)
+                            print(f"Brain {step+1:02d}｜判断 {assessment_record['model_priority']} → 境界適用 {assessment_record['priority']}｜{assessment_record['summary']}",flush=True)
+                        except Exception as failure:
+                            assessment_record={"engine":"local","priority":"clarify","summary":"No validated Brain answer. No instruction released.","error":type(failure).__name__}
+                            print(f"Brain {step+1:02d}｜判断を取得できず：{type(failure).__name__}",flush=True)
+                    choice_event=dict(event,brain_assessment=assessment_record) if assessment_record else event
+                    decision=g.revise_in_scene(seen,choice_event,reply,stamp)
+                    interrupt={'observation':event,'decision':decision,'brain_assessment':assessment_record}
+                    payload={**decision,"brain_label":assessment_record.get("priority","") if assessment_record else ""}
+                    if multi:
+                        payload["seq"]=event["seq"]
+                        exchanges.append(interrupt)
+                        old_body=event.get("body") or {}
+                        print(f"往復 {event['seq']}｜{event['path']}／身体 {old_body.get('stance','?')} z={old_body.get('z_m','?')} → Ghost {decision['action']}",flush=True)
+                    await transport.send('stage_revision',payload)
+                    if not multi:return
             replan_task=asyncio.create_task(revise_in_scene()) if practice_replan else None
             try:
-                body=await transport.incoming(app,'finish',lambda x:x['step']==step and x['id']==uid)
+                if coupled and world_base and json.loads((world_base/'world-clock.json').read_text()).get('coached_course'):
+                    deadline=time.monotonic()+48.
+                    while True:
+                        body=transport.received.get('finish') or {}
+                        if body.get('step')==step and body.get('id')==uid:break
+                        receipt=ipc/f'body-finish-{step}.json'
+                        if receipt.is_file():
+                            candidate=json.loads(receipt.read_text())
+                            if candidate.get('step')==step and candidate.get('id')==uid:
+                                body=candidate
+                                print(f'第{step+1}景：身体結果をMac内の控えから受領。',flush=True)
+                                break
+                        if time.monotonic()>deadline or app.returncode is not None:
+                            raise TimeoutError(f'身体結果が未着：第{step+1}景')
+                        await asyncio.sleep(.04)
+                else:
+                    body=await transport.incoming(app,'finish',lambda x:x['step']==step and x['id']==uid)
             finally:
+                scene_finished=True
                 if replan_task:
                     if not replan_task.done():replan_task.cancel()
                     res=await asyncio.gather(replan_task,return_exceptions=True)
@@ -205,12 +255,47 @@ async def living(folder,*,cycles=0,visible=False,control=None,accelerated=False,
                 g.record(v,g.heart.snapshot(),situation=seen['place'],
                          outcome='positive' if reply['intent']=='acknowledge' and body['world_status']=='acknowledged' else 'unknown')
             visitors_present=present
-            if interrupt:
+            if exchanges and not assessment:
+                # Store only decisions whose subsequent physical result was witnessed.
+                marks=body.get("revision_readback",{}).get("same_scene",[])
+                by_seq={z["observed"]["seq"]:z for z in marks}
+                from ghost_core import SemanticEvent
+                applied=[]
+                for e in exchanges:
+                    e["experience_saved"]=False
+                    obs=e["observation"]; decision=e["decision"]
+                    mark=by_seq.get(obs["seq"],{}).get("received",{})
+                    if (body.get("constraints_ok") and mark.get("action")==decision["action"]
+                            and (e.get("brain_assessment") or {}).get("model_priority")):
+                        applied.append((e,mark))
+                for k,(e,mark) in enumerate(applied):
+                    obs=e["observation"]; decision=e["decision"]; action=decision["action"]
+                    if k and applied[k-1][0]["decision"]["action"]==action:
+                        continue  # Re-observations within the same gesture/step are not fresh choices.
+                    later=next(((v,m) for v,m in applied[k+1:] if v["decision"]["action"]!=action),None)
+                    if not later:continue
+                    new_event,_=later
+                    # Intermediate observations keep timing honest; only consider those after the applied command.
+                    after=[z["observed"] for z in marks if mark["t_s"]<=z["observed"]["observed_s"]<=new_event["observation"]["observed_s"]]
+                    if not after:continue
+                    final=after[-1]["body"]
+                    advance=final["z_m"]-mark["z_m"]
+                    ok=(action=="yield" and obs["path"]=="occupied" and any(z["body"]["stance"]=="settled" for z in after)
+                        or action=="keep_goal" and obs["path"]=="clear" and advance>.035)
+                    if not ok:continue
+                    g.record(SemanticEvent(uid+"-closed-"+str(obs["seq"]),"closed_route:"+action,stamp),
+                        g.heart.snapshot(),situation=decision["observation_key"],outcome="positive",
+                        facts=f"measured body advance {advance:.3f}m; next observed stance {final['stance']}")
+                    e["experience_saved"]=True
+            elif interrupt:
                 interrupt['experience_saved']=False if assessment else g.record_revision(seen,interrupt,body,stamp)
+            sensory_result=rehearsal.finish(body) if rehearsal else None
+            if rehearsal:
+                rehearsal.return_tactile(g, sensory_result, body)
             if not assessment:g.checkpoint(at_ms=stamp)
-            data={'run':run,'step':step,'seen':seen,'intent':reply,'body':body,
+            data={'rehearsal_result':sensory_result,'initial_brain':initial_brain if rehearsal else None,'run':run,'step':step,'seen':seen,'intent':reply,'body':body,
                   'character_reconnects':transport.resume_count,'brain_connected':brain.connected,'brain_query':requested,'brain_answers':answers,'movement_practice':practice_result,
-                  'elapsed_ms':g.runtime.elapsed_ms,'ghost_before_body':before,'ghost_after_body':after,'replan':interrupt}
+                  'elapsed_ms':g.runtime.elapsed_ms,'ghost_before_body':before,'ghost_after_body':after,'replan':interrupt,'exchanges':exchanges}
             trace_app(db,run,step,data,[x['request_id'] for x in answers])
             dump(folder/'status.json',{'state':'running','step':step+1,'run':run,'brain_connected':brain.connected,
                                       'reconnects':transport.resume_count,'last_intent':reply['intent'],'last_result':body['world_status'],'heartbeat_ms':wall(),

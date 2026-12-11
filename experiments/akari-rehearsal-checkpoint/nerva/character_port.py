@@ -14,7 +14,7 @@ class CharacterPort:
         self.wakeup=asyncio.Event()
         self.resume_count=0
     async def __aenter__(self):
-        self.server=await serve(self.peer,'127.0.0.1',0,max_size=1_000_000)
+        self.server=await serve(self.peer,'127.0.0.1',0,max_size=1_000_000,ping_interval=None)
         port=self.server.sockets[0].getsockname()[1]
         path=self.folder/'local-character.json'
         tmp=path.with_suffix('.tmp')

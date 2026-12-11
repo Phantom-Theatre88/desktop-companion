@@ -7,3 +7,8 @@ assets/*.vrm
 *.sqlite3-*
 *.log
 nerva/手本/CMU/*.amc
+
+.local-brain-tools/
+*.gguf
+**/local-brain.json
+**/local-character.json

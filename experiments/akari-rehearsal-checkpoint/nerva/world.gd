@@ -118,6 +118,22 @@ var encounter_first_block:=-1.
 var encounter_block_z:=0.
 var timely_replan:=false
 var frozen_review:=false
+var brain_learning:=false
+var coupled_rehearsal:=false
+var coupled_seq:=0
+var coupled_done_seq:=0
+var coupled_signature:=""
+var coupled_previous_z:=0.
+var coupled_start_z:=0.
+var coupled_crossing:=0.
+var coupled_motion_enabled:=false
+var coupled_history:Array=[]
+var coached_course:=false
+var course_debug:=-1
+var crossing_side:=1.
+var crossing_delay:=.22
+var crossing_depth:=.80
+var crossing_rate:=.23
 var thought_trial:=false
 var thought_wait_start:=0
 var partner_active:=false
@@ -167,7 +183,21 @@ func switch_foot_view()->void:
 func stage_drill()->void:
 	if drill_scenes.is_empty() or drill_scene==step:return
 	drill_scene=step
+	coupled_seq=0
+	coupled_done_seq=0
+	coupled_signature=""
+	coupled_crossing=0.
+	coupled_motion_enabled=false
+	coupled_history.clear()
 	var scene:Array=drill_scenes[step%drill_scenes.size()]
+	if coached_course:
+		var meta:Dictionary=scene.back() if scene.back() is Dictionary else {}
+		coupled_rehearsal=meta.has("crossing")
+		var geometry:Dictionary=meta.get("crossing",{})
+		crossing_side=float(geometry.get("side",1.))
+		crossing_delay=float(geometry.get("delay",.22))
+		crossing_depth=float(geometry.get("depth",.80))
+		crossing_rate=float(geometry.get("rate",.23))
 	drill_live_scene=str(scene[6]) if scene.size()>6 else ""
 	ledger.seed=int(scene[0])
 	var uses_box:=drill_mixed and scene.size()>3 and bool(scene[3])
@@ -233,6 +263,14 @@ func stage_drill()->void:
 
 func drill_line()->String:
 	if drill_scenes.is_empty():return ""
+	if coached_course:
+		return "AKARI｜演出稽古 第%d景\n%s" % [step+1+int(ledger.get("coached_offset",0)),drill_live_scene]
+	if coupled_rehearsal:
+		return "AKARI｜同じ場面で三者が往復\n%s" % drill_live_scene
+	if brain_learning:
+		return "三者の学習稽古 ｜ 第%d回\n%s" % [step+1,drill_live_scene]
+	if frozen_review:
+		return "確認のみ・学習OFF ｜ 第%d回\n%s" % [step+1,drill_live_scene]
 	if bool(ledger.get("continuous_training",false)):
 		return "連続稽古 ｜ 学習ON ｜ 第%d回\n%s" % [step+1,drill_live_scene]
 	if ledger.has("comparison_label"):
@@ -434,6 +472,9 @@ func _ready() -> void:
 		ledger=data
 		frozen_review=bool(ledger.get("frozen_review",false))
 		thought_trial=bool(ledger.get("thought_experiment",false))
+		brain_learning=bool(ledger.get("brain_learning",false))
+		coupled_rehearsal=bool(ledger.get("coupled_rehearsal",false))
+		coached_course=bool(ledger.get("coached_course",false))
 		if frozen_review:motor.learning=false
 		if approach:
 			avatar.position.z=clampf(float(ledger.get("test_spawn_z",0.)),0.,.62)
@@ -518,6 +559,8 @@ func _ready() -> void:
 			if drill_torso_counter:get_window().title="Godot ｜ AKARI 骨盤と肩・学習ON"
 			if drill_mixed:get_window().title="Godot ｜ AKARI 複数場面・学習ON"
 			if drill_scenes.any(func(x):return x.size()>7):get_window().title="Godot ｜ AKARI 進路が変わる稽古"
+			if coupled_rehearsal:get_window().title="Godot ｜ AKARI 三者の往復稽古"
+			if coached_course:get_window().title="Godot ｜ AKARI ダメ出しと再確認の稽古"
 			if ledger.has("comparison_label"):get_window().title=str(ledger.comparison_label)
 			if bool(ledger.get("continuous_training",false)):
 				get_window().title="Godot ｜ AKARI 連続稽古・学習ON" if not drill_scenes.any(func(x):return x.size()>7) else ("Godot ｜ AKARI 途中で判断する稽古" if timely_replan else "Godot ｜ AKARI 進路が変わる稽古")
@@ -526,7 +569,7 @@ func _ready() -> void:
 					get_window().title="Godot ｜ AKARI 初見の搬入区画"
 				if drill_scenes.any(func(x):return x.size()>7 and str(x[7]).begins_with("unfamiliar-scope-")):
 					get_window().title="Godot ｜ AKARI 観察・対人・立て直しの稽古"
-				if thought_trial:get_window().title="Godot ｜ AKARI Brain・Ghost・NERVA 思考実験"
+				if thought_trial:get_window().title=("Godot ｜ AKARI ダメ出しと再確認の稽古" if coached_course else ("Godot ｜ AKARI 三者の学習稽古" if brain_learning else "Godot ｜ AKARI Brain・Ghost・NERVA 思考実験"))
 				drill_coach_label=Label.new()
 				drill_coach_label.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 				drill_coach_label.text="ダメ出し（実測ベース）：最初の動きを観察中"
@@ -587,6 +630,14 @@ func _ready() -> void:
 			add_child(marker)
 			object_markers[key]=marker
 func write(name:String,payload:Dictionary) -> void:
+	if coached_course and name=="finish":
+		var path:=dir.path_join("body-finish-%d.json"%int(payload.step))
+		var local:=FileAccess.open(path+".tmp",FileAccess.WRITE)
+		if local:
+			local.store_string(JSON.stringify(payload))
+			local.close()
+			DirAccess.rename_absolute(path+".tmp",path)
+	if ledger.get("scope_debug",false):printerr("scope-debug ", name, " ", payload.get("step",-1))
 	if socket and socket.get_ready_state()==WebSocketPeer.STATE_OPEN:
 		var error:=socket.send_text(JSON.stringify({"kind":name,"data":payload}))
 		if error!=OK:push_warning("Character message %s failed: %s" % [name,error_string(error)])
@@ -821,6 +872,9 @@ func advance_withdrawal(dt:float)->void:
 		if not info.text.contains(v):info.text+="\n"+v
 
 
+func visible_visitor_in_lane(x:float,ahead:float)->bool:
+	return absf(x)<.48 and ahead>-.04
+
 func aisle_clear(mid_motion:bool)->bool:
 	if not encounter_mode.is_empty():
 		return encounter_sample.get("effect","")!="shared_space_interrupted"
@@ -904,6 +958,8 @@ func _process(raw_dt:float) -> void:
 					form={"paper":"paper_surface","lamp":"lamphousing","unlabeled_card":"signal_panel","unlabeled_switch":"elbow_switch"}.get(str(k))
 				percepts.append({"id":k,"visibility":"visible","distance":(p0-(approach.body_position() if approach else Vector3.ZERO)).length() if k==DETAIL_ITEM else p0.length(),
 					"brightness":config.get("brightness",.97 if k==DETAIL_ITEM else (.8 if k=="lamp" else .50)),
+					"relative_m":[snappedf(p0.x-avatar.position.x,.01),snappedf(p0.y-avatar.position.y,.01),snappedf(p0.z-avatar.position.z,.01)],
+					"bearing_rad":atan2(p0.x-avatar.position.x,p0.z-avatar.position.z),
 					"kind":config.get("kind","person" if k=="visitor" else "item"),
 					"visible_form":form,
 					"observed_approach_m_s":.58 if open_approach and k=="passing_fixture" else 0.,
@@ -933,6 +989,7 @@ func _process(raw_dt:float) -> void:
 		var command:Variant=read("intent")
 		if command is Dictionary and int(command.step)==step:
 			received=command
+			if ledger.get("scope_debug",false):printerr("scope-debug intent ", step, " ", received.get("intent",""))
 			training_plan=received.get("motor_practice",{})
 			var options:Dictionary=training_plan.get("settings",{})
 			handoff_time=clampf(float(options.get("transition",1.)),1.,1.32)
@@ -959,6 +1016,10 @@ func _process(raw_dt:float) -> void:
 				if received.intent=="cart_avoid" and motor_on and body_on and not withdrawal.moving and not cart_reacted and cart_seen:
 					var near:="left" if shoe_floor("left").position.x<shoe_floor("right").position.x else "right"
 					start_cart_clearance(near,"ghost_choice")
+			if coupled_rehearsal:
+				coupled_start_z=avatar.position.z
+				coupled_previous_z=avatar.position.z
+				coupled_motion_enabled=received.intent=="approach" and received.object==DETAIL_ITEM
 			if approach and not withdrawal.moving and received.intent=="approach" and received.object==DETAIL_ITEM:
 				approach.begin(objects[DETAIL_ITEM],motor_on and body_on)
 				approach_trace=[]
@@ -977,8 +1038,9 @@ func _process(raw_dt:float) -> void:
 				info.text+="\nGhost %s ｜ NERVA %s ｜ 仮義体 %s" % [flag(not link_down),flag(motor_on),flag(body_on)]
 			if view_only and last_body_result!="":info.text+="\n前のテイク → "+last_body_result
 			if view_only and not drill_scenes.is_empty():
-				info.text=drill_line()+"\n\n"+info.text+"\n今の身体設定 "+str(training_plan.get("recipe","対象外"))
+				info.text=drill_line()+"\n\n"+info.text+"\n今の身体設定 "+str(training_plan.get("course_candidate",training_plan.get("recipe","対象外")))
 			phase=2
+			course_debug=-1
 			motor.begin()
 			peak_yaw=0.
 			peak_pitch=0.
@@ -1001,12 +1063,51 @@ func _process(raw_dt:float) -> void:
 		voice.tick(raw_dt)
 		var approaching:bool=approach!=null and received.intent=="approach" and target==DETAIL_ITEM
 		var tracking:bool=target==CART and received.intent in ["cart_avoid","cart_watch"]
-		if not encounter_mode.is_empty():
+		if coupled_rehearsal:
+			# The visitor crosses actual geometry, slowing if the avatar closes in.
+			# A guard sees the same occupied space regardless of what Brain says.
+			var z0:float=approach.body_position().z
+			var speed_now:=absf(z0-coupled_previous_z)/maxf(.001,dt)
+			coupled_previous_z=z0
+			if timer>=crossing_delay:
+				var near_space:=absf(crossing_depth-z0)<.27 and absf(coupled_crossing-.50)<.20
+				coupled_crossing=minf(1.,coupled_crossing+dt*(crossing_rate*.44 if near_space and speed_now>.10 else crossing_rate))
+			var vx:=crossing_side*lerpf(.72,-.72,coupled_crossing)
+			var visitor:=Vector3(vx,1.22,crossing_depth)
+			objects["visitor"]=visitor
+			if object_markers.has("visitor"):
+				object_markers["visitor"].visible=timer>=crossing_delay
+				object_markers["visitor"].position=Vector3(vx,.83,crossing_depth)
+			var ahead:=visitor.z-z0
+			var occupied:=visible_visitor_in_lane(vx,ahead)
+			encounter_sample={"visible":timer>=crossing_delay,"motion_fraction":coupled_crossing,"offset_m":absf(vx),
+				"ahead_m":ahead,"stage_t":timer,"effect":"shared_space_interrupted" if occupied else "shared_space_remained_clear"}
+			var reached:bool=approach.detail_at(objects[DETAIL_ITEM]) and not approach.moving
+			var stance:="arrived" if reached else ("stepping" if approach.moving else "settled")
+			var route:="occupied" if occupied else "clear"
+			var crossed:=coupled_crossing>.72
+			var route_key:=route+":"+str(crossed)+":"+("moving" if stance=="stepping" else stance)
+			var can_report:bool=timer>=crossing_delay and (timer-replan_sent>.40 or coupled_seq==0)
+			if route_key!=coupled_signature and coupled_done_seq==coupled_seq and can_report and coupled_seq<10 and (coupled_seq>0 or occupied or timer>2.8):
+				coupled_seq+=1
+				coupled_signature=route_key
+				replan_sent=timer
+				var feet:Dictionary={"stance":stance,"z_m":snappedf(z0,.001),"speed_m_s":snappedf(speed_now,.001),
+					"support_error_m":snappedf(approach.max_contact,.0001),"distance_m":snappedf(z0-coupled_start_z,.001)}
+				var observed:Dictionary={"step":step,"id":received.id,"seq":coupled_seq,"kind":"coupled_route","path":route,
+					"addressed":false,"observed_s":timer,"visitor_crossed":crossed,"person_offset_m":snappedf(absf(vx),.001),
+					"person_forward_m":snappedf(ahead,.001),"body":feet,"target_visible":objects.has(DETAIL_ITEM),
+					"sensory_visual":{"source":"visitor","position_m":[vx,visitor.y,ahead],"moving":coupled_crossing<1.0},
+					"previous_action":revision.get("action","")}
+				coupled_history.append({"observed":observed})
+				write("stage_event",observed)
+				if view_only:info.text+="\n往復 %d：%s／身体 %s → Brain" % [coupled_seq,("人が進路にいる" if occupied else "進路が空いている"),stance]
+		elif not encounter_mode.is_empty():
 			encounter_sample=encounter_now(timer)
 			if approaching and encounter_sample.get("effect","")=="shared_space_interrupted" and encounter_first_block<0.:
 				encounter_first_block=timer
 				encounter_block_z=approach.body_position().z
-		if timely_replan and replan_sent<0. and encounter_sample.get("visible",false) and received.intent not in ["sleep","drowsy","protective_hold"]:
+		if not coupled_rehearsal and timely_replan and replan_sent<0. and encounter_sample.get("visible",false) and received.intent not in ["sleep","drowsy","protective_hold"]:
 			var addressed:=encounter_mode.contains("address")
 			var occupied:bool=encounter_sample.get("effect","")=="shared_space_interrupted"
 			# Ambient movement must reach a readable position first; an address is observed as it happens.
@@ -1014,6 +1115,9 @@ func _process(raw_dt:float) -> void:
 				replan_sent=timer
 				var observation:Dictionary={"step":step,"id":received.id,"path":"occupied" if occupied else "clear",
 					"addressed":addressed,"observed_s":timer}
+				if addressed and partner_active and objects.has("visitor"):
+					var from_avatar:Vector3=objects["visitor"]-avatar.position
+					observation["sensory_sound"]={"source":"visitor","origin":"simulated_voice_event","heard":true,"bearing_rad":atan2(from_avatar.x,from_avatar.z),"utterance":"呼びかけ","strength":null}
 				if partner_active:
 					observation.merge({"kind":"assistance_request","partner_signal":partner_need,"work_urgency":partner_urgency})
 				if not unfamiliar_mode.is_empty():
@@ -1029,12 +1133,17 @@ func _process(raw_dt:float) -> void:
 						"traveled_m":maxf(0.,approach.body_position().z-scope_start_z),"rear_clear":true},true)
 				if thought_trial:
 					var descriptor:Array=drill_scenes[step%drill_scenes.size()]
-					observation["source_verified"]=bool(descriptor[10]) if descriptor.size()>10 else false
-					observation["object_meaning_known"]=bool(descriptor[11]) if descriptor.size()>11 else false
+					if brain_learning:
+						var meta:Dictionary=descriptor.back() if descriptor.back() is Dictionary else {}
+						if meta.has("source_verified"):observation["source_verified"]=meta.source_verified
+						if meta.has("object_meaning_known"):observation["object_meaning_known"]=meta.object_meaning_known
+					else:
+						observation["source_verified"]=bool(descriptor[10]) if descriptor.size()>10 else false
+						observation["object_meaning_known"]=bool(descriptor[11]) if descriptor.size()>11 else false
 					thought_wait_start=Time.get_ticks_msec()
 				write("stage_event",observation)
 				if thought_trial and view_only:
-					info.text+="\nBrainが判断中。思考実験のため仮想時間を一時停止。"
+					info.text+="\nBrainが判断中（この間は仮想時間を止めています）。"
 				if view_only:
 					if not scope_mode.is_empty():
 						var clue:="担当の札が更新された" if scope_mode.ends_with("withdrawn") else ("緑表示・対象違いの札" if scope_mode.ends_with("unconfirmed") else "緑表示・対象と担当が一致した札")
@@ -1044,22 +1153,32 @@ func _process(raw_dt:float) -> void:
 					else:
 						info.text+="\n観測→Ghost："+("人から声がかかった" if addressed else ("人が進路に入った" if occupied else "人は脇を通る"))
 		var revision_packet:Variant=read("stage_revision")
-		if replan_sent>=0. and revision.is_empty() and revision_packet is Dictionary and int(revision_packet.step)==step and revision_packet.id==received.id:
+		var ordinary_revision:=not coupled_rehearsal and replan_sent>=0. and revision.is_empty()
+		var same_turn:bool=coupled_rehearsal and coupled_seq>coupled_done_seq and revision_packet is Dictionary and int(revision_packet.get("seq",-1))==coupled_seq
+		if (ordinary_revision or same_turn) and revision_packet is Dictionary and int(revision_packet.step)==step and revision_packet.id==received.id:
 			revision=revision_packet
+			if coupled_rehearsal:
+				coupled_done_seq=coupled_seq
+				coupled_history[-1]["received"]={"seq":coupled_seq,"action":revision.action,"t_s":timer,"z_m":approach.body_position().z}
+				if revision.action in ["keep_goal","proceed"] and not approach.moving and not approach.detail_at(objects[DETAIL_ITEM]) and aisle_clear(true):
+					# Resume from the physical standing pose, not from the start of a clip.
+					coupled_motion_enabled=true
+					approach.begin(objects[DETAIL_ITEM],motor_on and body_on)
+					approach_t=timer
 			replan_received=timer
 			revised_pitch_start=(rig.get_bone_pose_rotation(indices["head"])*neutral["head"].inverse()).get_euler().x
 			if thought_trial and view_only:
-				info.text+="\nBrainの判断："+str({"human_safety":"人の安全","honor_request":"確認できた要請","clarify":"不明な点の確認","self_and_property":"身体・物の保護"}.get(revision.get("brain_label"),"判断なし"))
+				info.text+="\nBrainの判断："+str({"human_safety":"人の安全","honor_request":"確認できた要請","continue_task":"支障を観測せず","clarify":"不明な点の確認","self_and_property":"身体・物の保護"}.get(revision.get("brain_label"),"判断なし"))
 			if view_only:
 				info.text+="\nGhost→NERVA："+str({"respond":"相手に応じる","yield":"譲って待つ","keep_goal":"いまの目的を続ける","continue":"そのまま","observe":"距離を保って観察","proceed":"自分から進む","retreat":"自分の判断で戻る","pause":"待って再確認"}.get(revision.action,revision.action))
-		if thought_trial and replan_sent>=0. and revision.is_empty() and Time.get_ticks_msec()-thought_wait_start<46000:
+		if not coupled_rehearsal and thought_trial and replan_sent>=0. and revision.is_empty() and Time.get_ticks_msec()-thought_wait_start<46000:
 			timer=replan_sent
 			return
 		var action:String=str(revision.get("action",""))
 		if not scope_mode.is_empty() and action=="proceed" and not scope_started:
 			scope_started=true
 			approach.begin(objects[DETAIL_ITEM],motor_on and body_on)
-		var driving_forward:bool=approaching or scope_started
+		var driving_forward:bool=approaching or scope_started or (coupled_rehearsal and coupled_motion_enabled)
 		var look_target:="visitor" if action=="respond" else target
 		var witness:Dictionary={} if tracking else visitor_motion(target,timer)
 		if view_only and unfamiliar_mode.is_empty() and approaching and encounter_first_block>=0. and not info.text.contains("進路変化："):
@@ -1074,6 +1193,8 @@ func _process(raw_dt:float) -> void:
 		if available:
 			var v:Vector3=objects[look_target]-rig.to_global(p("head"))
 			pitch=atan2(v.y,Vector2(v.x,v.z).length())
+		if not available and revision.is_empty() and received.has("sound_attention_rad"):
+			requested=float(received.sound_attention_rad)
 		if not motor_on or not body_on:
 			requested=0.
 			pitch=0.
@@ -1243,6 +1364,11 @@ func _process(raw_dt:float) -> void:
 			if replan_sent<0.:regular_done=regular_done and timer>=1.7
 			elif revision.is_empty():regular_done=regular_done and timer>=replan_sent+1.15
 			else:regular_done=regular_done and timer>=replan_received+.70
+		if coached_course and int(timer)!=course_debug:
+			course_debug=int(timer)
+			printerr("course step=",step," t=",timer," pending=",coupled_seq-coupled_done_seq," moving=",approach.moving," crossing=",coupled_crossing)
+		if coupled_rehearsal:
+			regular_done=(timer>22. or (coupled_done_seq>=coupled_seq and coupled_crossing>=1. and timer>replan_received+.75 and approach.detail_at(objects[DETAIL_ITEM]) and not approach.moving))
 		if partner_active and replan_sent>=0.:
 			regular_done=regular_done and not partner_fate.is_empty() and timer>=partner_mark+.68
 		if (track_done or regular_done) and not voice.active() and (not driving_forward or not approach.moving) and (not withdrawal or not withdrawal.moving) and (not scope_back or not scope_back.moving):
@@ -1264,7 +1390,7 @@ func _process(raw_dt:float) -> void:
 				info.text+="\n\n"+("\n".join(spoken_lines))
 			if (not motor_on or not body_on) and target!="":status="not_aligned"
 			var locomotion:Dictionary={}
-			if approaching:
+			if approaching or (coupled_rehearsal and coupled_motion_enabled):
 				locomotion=scope_forward_readback.duplicate(true) if not scope_forward_readback.is_empty() else approach.finish(objects[DETAIL_ITEM])
 				status=str(locomotion.result)
 				locomotion["trace"]=approach_trace.duplicate(true)
@@ -1322,6 +1448,7 @@ func _process(raw_dt:float) -> void:
 				RenderingServer.frame_post_draw.connect(func():
 					get_viewport().get_texture().get_image().save_png(dir.path_join(final_frame)),CONNECT_ONE_SHOT)
 			var seen_revision:Dictionary={} if revision.is_empty() else {"action":action,"observed_s":replan_sent,"applied_s":replan_received,"nod_rad":revised_nod,"look_error_rad":revised_look}
+			if ledger.get("scope_debug",false):printerr("scope-result ", step, " ", status, " ", locomotion.get("distance_advanced_m",0.), " ", locomotion.get("detail_visible",null), " ", min_sleeve_alignment())
 			var partner_outcome:Dictionary={} if not partner_active or partner_fate.is_empty() else {
 				"partner":partner_fate,"body_signal_observed":partner_received_signal,
 				"signal_s":partner_body_signal_s,"reaction_s":partner_mark,
@@ -1337,6 +1464,7 @@ func _process(raw_dt:float) -> void:
 				"back_distance_m":returned,"end_offset_m":approach.body_position().z-scope_start_z,
 				"settled":(scope_back.driver.stationary() if scope_back and scope_back.driver else (not approach.moving)),
 				"guard_intervened":scope_guard,"body_revision":action}
+			if coupled_rehearsal:seen_revision["same_scene"]=coupled_history.duplicate(true)
 			write("finish",{"scope_outcome":scope_outcome,"unfamiliar_outcome":unfamiliar_outcome,"partner_outcome":partner_outcome,"revision_readback":seen_revision,"motor":physical,"locomotion":locomotion,"reflex":reflex.duplicate(true),"cart_gaze":gaze,"step":step,"id":received.id,"object":target,"world_status":status,
 				"head_yaw":yaw,"first_yaw":first_yaw,"peak_yaw":peak_yaw,"peak_pitch":peak_pitch,"requested_yaw":requested,
 				"practice_readback":practice_meter.snapshot(),"pose_seam":seam_stats.duplicate(true),"pose_transition_enabled":pose_transition_enabled,
@@ -1359,7 +1487,11 @@ func _process(raw_dt:float) -> void:
 					drill_ended=true
 					info.text="連続稽古終了 ｜ 歩行 %d／%d\n実測を%d件保存 ｜ 採用設定 %d" % [int(drill_stats.get("walking",0)),drill_rounds,int(drill_stats.get("count",0)),int(drill_stats.get("selected",0))]
 					if drill_mixed:info.text=drill_line()+"\n連続稽古終了"
-					if thought_trial:
+					if coached_course:
+						info.text="AKARI 稽古終了\n最後の再確認結果を表示中。"
+					elif coupled_rehearsal:
+						info.text="三者の往復：場面の結果\n実測を表示中。再生や自動反復はしていません。"
+					elif thought_trial:
 						info.text="思考実験 %d/%d 終了\n結果を表示中。稽古は進行していません。" % [step,trial_count]
 					elif not scope_mode.is_empty() or partner_active or not unfamiliar_mode.is_empty():
 						info.text="AKARI ｜ 実演終了\n最後の結果を表示中。学習による更新は行っていません。" if not unfamiliar_mode.is_empty() and scope_mode.is_empty() else "AKARI ｜ 稽古終了\n最後のダメ出しは左に保持。初見と自然さの判定は別。"

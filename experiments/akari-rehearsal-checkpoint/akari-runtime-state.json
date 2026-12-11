@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "ghost_world_trends": [
+    [
+      "closed_route:keep_goal",
+      "cleared",
+      4,
+      3.999712436263459,
+      0.0,
+      3.999712436263459
+    ],
+    [
+      "closed_route:yield",
+      "occupied",
+      7,
+      6.998109677130897,
+      0.0,
+      6.998109677130897
+    ]
+  ],
+  "nerva_rehearsal_samples": [
+    [
+      0,
+      0.031,
+      1
+    ],
+    [
+      0,
+      0.031,
+      1
+    ],
+    [
+      0,
+      0.041,
+      1
+    ],
+    [
+      0,
+      0.036,
+      1
+    ]
+  ],
+  "nerva_body_profile": {
+    "gain": 0.756939193581409,
+    "learning": true,
+    "pose_transition": true,
+    "samples": 3
+  }
+}
