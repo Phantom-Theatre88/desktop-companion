@@ -134,6 +134,14 @@ var unfamiliar_prop:MeshInstance3D
 var unfamiliar_lamp:StandardMaterial3D
 var unfamiliar_z_at_change:=0.
 var unfamiliar_actor_name:=""
+var scope_mode:=""
+var scope_start_z:=0.
+var scope_started:=false
+var scope_back:RefCounted
+var scope_back_started:=false
+var scope_peak_z:=0.
+var scope_guard:=false
+var scope_forward_readback:Dictionary={}
 var replan_sent:=-1.
 var replan_received:=-1.
 var revision:Dictionary={}
@@ -174,6 +182,12 @@ func stage_drill()->void:
 	unfamiliar_shift=1.02+float(scene[9]) if not unfamiliar_mode.is_empty() else 1.02
 	unfamiliar_actor_name="unknown-observer-%s"%encounter_room
 	if unfamiliar_prop:unfamiliar_prop.visible=not unfamiliar_mode.is_empty()
+	scope_mode=encounter_mode if encounter_mode.begins_with("unfamiliar-scope-") else ""
+	scope_started=false
+	scope_back=null
+	scope_back_started=false
+	scope_guard=false
+	scope_forward_readback={}
 	partner_active=encounter_mode.begins_with("partner")
 	partner_need=float(scene[10]) if partner_active else 0.
 	partner_urgency=float(scene[11]) if partner_active else 0.
@@ -199,6 +213,8 @@ func stage_drill()->void:
 	cart_seen=false
 	cart_motion_seen=false
 	if not follow:avatar.position=drill_start
+	scope_start_z=avatar.position.z
+	scope_peak_z=scope_start_z
 	if uses_box:avatar.position.z=float(scene[4])
 	objects[DETAIL_ITEM].z=clampf(float(scene[2]),.90,1.36)
 	approach=Approach.new(self)
@@ -504,6 +520,8 @@ func _ready() -> void:
 				if drill_scenes.any(func(x):return x.size()>12):get_window().title="Godot ｜ AKARI 選択の結果を経験する稽古"
 				if drill_scenes.any(func(x):return x.size()>7 and str(x[7]).begins_with("unfamiliar-")):
 					get_window().title="Godot ｜ AKARI 初見の搬入区画"
+				if drill_scenes.any(func(x):return x.size()>7 and str(x[7]).begins_with("unfamiliar-scope-")):
+					get_window().title="Godot ｜ AKARI 観察・対人・立て直しの稽古"
 				drill_coach_label=Label.new()
 				drill_coach_label.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 				drill_coach_label.text="ダメ出し（実測ベース）：最初の動きを観察中"
@@ -634,6 +652,8 @@ func encounter_now(t:float)->Dictionary:
 		var changed:=t>=unfamiliar_shift
 		if unfamiliar_prop:
 			var hue:=Color("#c79466") if not changed else (Color("#ea7462") if unfamiliar_mode!="unfamiliar-clarified" else Color("#76c7af"))
+			if not scope_mode.is_empty() and changed:
+				hue=Color("#e27269") if scope_mode.ends_with("withdrawn") else Color("#76c7af")
 			unfamiliar_lamp.albedo_color=hue
 			unfamiliar_lamp.emission=hue*.52
 			unfamiliar_prop.position.y=.44 if changed and unfamiliar_mode=="unfamiliar-barrier" else 1.49
@@ -887,6 +907,8 @@ func _process(raw_dt:float) -> void:
 				if k==DETAIL_ITEM:
 					percepts[-1]["detail"]="legible" if approach.detail_at(p0) else "distant"
 					percepts[-1]["route_observed"]="clear" if aisle_clear(false) else "blocked"
+					if not scope_mode.is_empty() and not scope_mode.ends_with("withdrawn"):
+						percepts[-1]["route_observed"]="unverified"
 		var place:="rehearsal-room" if (world_layout=="social" or world_layout.begins_with("living")) else "workroom"
 		if world_layout=="goal-annex":place="annex"
 		if world_layout.begins_with("custom"):place=str(custom_world.place)
@@ -993,9 +1015,19 @@ func _process(raw_dt:float) -> void:
 					observation.merge({"kind":"unfamiliar_change","target_visible":unfamiliar_mode!="unfamiliar-revoked",
 						"new_indication":"green" if unfamiliar_mode=="unfamiliar-clarified" else "red",
 						"person_intent_known":false,"object_meaning_known":false})
+				if not scope_mode.is_empty():
+					var evidence:="withdrawn" if scope_mode.ends_with("withdrawn") else "active"
+					var issuer:="observer" if scope_mode.ends_with("unconfirmed") else "stage-desk"
+					var card_target:="different_label" if scope_mode.ends_with("unconfirmed") else DETAIL_ITEM
+					observation.merge({"kind":"scope_evidence","local_contact":"stage-desk",
+						"card":{"issuer":issuer,"target":card_target,"status":evidence},
+						"traveled_m":maxf(0.,approach.body_position().z-scope_start_z),"rear_clear":true},true)
 				write("stage_event",observation)
 				if view_only:
-					if not unfamiliar_mode.is_empty():
+					if not scope_mode.is_empty():
+						var clue:="担当の札が更新された" if scope_mode.ends_with("withdrawn") else ("緑表示・対象違いの札" if scope_mode.ends_with("unconfirmed") else "緑表示・対象と担当が一致した札")
+						info.text+="\n観測→Ghost："+clue
+					elif not unfamiliar_mode.is_empty():
 						info.text+="\n状況変化→Ghost："+("目標の目印が消えた" if unfamiliar_mode=="unfamiliar-revoked" else ("遮断板が下りた" if occupied else "表示が緑へ変わった。意味はまだ不明"))
 					else:
 						info.text+="\n観測→Ghost："+("人から声がかかった" if addressed else ("人が進路に入った" if occupied else "人は脇を通る"))
@@ -1005,8 +1037,12 @@ func _process(raw_dt:float) -> void:
 			replan_received=timer
 			revised_pitch_start=(rig.get_bone_pose_rotation(indices["head"])*neutral["head"].inverse()).get_euler().x
 			if view_only:
-				info.text+="\nGhost→NERVA："+str({"respond":"相手に応じる","yield":"譲って待つ","keep_goal":"いまの目的を続ける","continue":"そのまま"}.get(revision.action,revision.action))
+				info.text+="\nGhost→NERVA："+str({"respond":"相手に応じる","yield":"譲って待つ","keep_goal":"いまの目的を続ける","continue":"そのまま","observe":"距離を保って観察","proceed":"自分から進む","retreat":"自分の判断で戻る","pause":"待って再確認"}.get(revision.action,revision.action))
 		var action:String=str(revision.get("action",""))
+		if not scope_mode.is_empty() and action=="proceed" and not scope_started:
+			scope_started=true
+			approach.begin(objects[DETAIL_ITEM],motor_on and body_on)
+		var driving_forward:bool=approaching or scope_started
 		var look_target:="visitor" if action=="respond" else target
 		var witness:Dictionary={} if tracking else visitor_motion(target,timer)
 		if view_only and unfamiliar_mode.is_empty() and approaching and encounter_first_block>=0. and not info.text.contains("進路変化："):
@@ -1028,12 +1064,19 @@ func _process(raw_dt:float) -> void:
 		convergence_pitch=pitch
 		motor.apply(dt,received,requested*.45 if tracking else requested,pitch,motor_on and body_on)
 		body_clock+=dt
-		if approaching and not withdrawal.moving:
+		if driving_forward and not withdrawal.moving:
 			if not unfamiliar_mode.is_empty() and unfamiliar_changed and approach.moving:
 				if not path_visible:unfamiliar_interlock="lost_target"
 				elif not aisle_clear(true):unfamiliar_interlock="physical_barrier"
 			var before_shift:float=avatar.position.z
-			approach.update(dt,motor_on and body_on,path_visible and not new_cart_notice() and aisle_clear(true) and action not in ["yield","respond"])
+			var permitted_path:=path_visible and not new_cart_notice() and aisle_clear(true)
+			if not scope_mode.is_empty() and unfamiliar_changed and scope_mode.ends_with("withdrawn") and approach.moving and action!="retreat":
+				# Keep the physical guard independent. Report if it had to intervene
+				# after the intent packet was received or its decision grace expired.
+				if not revision.is_empty() or timer-unfamiliar_shift>.26:
+					scope_guard=true
+					permitted_path=false
+			approach.update(dt,motor_on and body_on,permitted_path and action not in ["yield","respond","retreat","observe","pause"])
 			if before_shift!=avatar.position.z:
 				motor.apply(0.,received,requested,pitch,motor_on and body_on)
 			if timer>=approach_t:
@@ -1066,6 +1109,24 @@ func _process(raw_dt:float) -> void:
 				approach_trace.append({"t":timer,"hip_z":pose.z,"left_foot_z":left.z,"right_foot_z":right.z,
 					"left_foot_y":left.y,"right_foot_y":right.y,"footfalls":approach.last.get("step_count",0),"landing_span_m":approach.last.get("landing_span_m",0.),"toes":toes,"arms":arm_readback,"body_cross":body_cross})
 
+
+		if not scope_mode.is_empty():
+			scope_peak_z=maxf(scope_peak_z,approach.body_position().z)
+			if action=="retreat" and not approach.moving and not scope_back_started:
+				scope_back_started=true
+				scope_forward_readback=approach.finish(objects[DETAIL_ITEM])
+				scope_back=Approach.new(self)
+				scope_back.speed_scale=.34
+				scope_back.jointed_arms=true
+				scope_back.torso_counter=true
+				scope_back.begin_travel(scope_start_z,motor_on and body_on,"")
+			if scope_back and scope_back.moving:
+				var before_return:float=avatar.position.z
+				scope_back.update(dt,motor_on and body_on,true)
+				if before_return!=avatar.position.z:
+					# Rebase hip displacement immediately when the solver transfers
+					# travel into the avatar transform. Do not count it twice.
+					motor.apply(0.,received,requested,pitch,motor_on and body_on)
 
 		var quality:float=clampf(float(received.get("expression_energy",1.0)),.70,1.20) if motor_on and body_on else 0.
 		if not motor_on:requested=0.
@@ -1115,7 +1176,8 @@ func _process(raw_dt:float) -> void:
 		var transfer_key:="target:"+str(received.id)+":"+str(available)
 		if hold:transfer_key="protect:"+str(received.id)
 		if withdrawal and withdrawal.moving:transfer_key="withdraw:"+str(received.id)
-		elif approaching and approach.moving:transfer_key="gait:"+str(received.id)+":"+str(available)
+		elif scope_back and scope_back.moving:transfer_key="return:"+str(received.id)
+		elif driving_forward and approach.moving:transfer_key="gait:"+str(received.id)+":"+str(available)
 		apply_pose_transition(dt,transfer_key)
 		apply_constraints()
 		practice_meter.observe(dt)
@@ -1166,7 +1228,7 @@ func _process(raw_dt:float) -> void:
 			else:regular_done=regular_done and timer>=replan_received+.70
 		if partner_active and replan_sent>=0.:
 			regular_done=regular_done and not partner_fate.is_empty() and timer>=partner_mark+.68
-		if (track_done or regular_done) and not voice.active() and (not approaching or not approach.moving) and (not withdrawal or not withdrawal.moving):
+		if (track_done or regular_done) and not voice.active() and (not driving_forward or not approach.moving) and (not withdrawal or not withdrawal.moving) and (not scope_back or not scope_back.moving):
 			var status:="idle"
 			if target!="":
 				status="occluded" if not available else ("observed" if absf(yaw-requested)<.18 else "not_aligned")
@@ -1186,7 +1248,7 @@ func _process(raw_dt:float) -> void:
 			if (not motor_on or not body_on) and target!="":status="not_aligned"
 			var locomotion:Dictionary={}
 			if approaching:
-				locomotion=approach.finish(objects[DETAIL_ITEM])
+				locomotion=scope_forward_readback.duplicate(true) if not scope_forward_readback.is_empty() else approach.finish(objects[DETAIL_ITEM])
 				status=str(locomotion.result)
 				locomotion["trace"]=approach_trace.duplicate(true)
 				if encounter_first_block>=0.:
@@ -1252,7 +1314,13 @@ func _process(raw_dt:float) -> void:
 				"changed":unfamiliar_changed,"interlock":unfamiliar_interlock,
 				"prechange_z":unfamiliar_z_at_change,"final_z":approach.body_position().z,
 				"returned_m":maxf(0.,unfamiliar_z_at_change-approach.body_position().z)}
-			write("finish",{"unfamiliar_outcome":unfamiliar_outcome,"partner_outcome":partner_outcome,"revision_readback":seen_revision,"motor":physical,"locomotion":locomotion,"reflex":reflex.duplicate(true),"cart_gaze":gaze,"step":step,"id":received.id,"object":target,"world_status":status,
+			var returned:float=maxf(0.,scope_peak_z-approach.body_position().z) if scope_back else 0.
+			var scope_outcome:Dictionary={} if scope_mode.is_empty() else {"forward_m":maxf(0.,scope_peak_z-scope_start_z),
+				"reached":scope_started and approach.detail_at(objects[DETAIL_ITEM]),
+				"back_distance_m":returned,"end_offset_m":approach.body_position().z-scope_start_z,
+				"settled":(scope_back.driver.stationary() if scope_back and scope_back.driver else (not approach.moving)),
+				"guard_intervened":scope_guard,"body_revision":action}
+			write("finish",{"scope_outcome":scope_outcome,"unfamiliar_outcome":unfamiliar_outcome,"partner_outcome":partner_outcome,"revision_readback":seen_revision,"motor":physical,"locomotion":locomotion,"reflex":reflex.duplicate(true),"cart_gaze":gaze,"step":step,"id":received.id,"object":target,"world_status":status,
 				"head_yaw":yaw,"first_yaw":first_yaw,"peak_yaw":peak_yaw,"peak_pitch":peak_pitch,"requested_yaw":requested,
 				"practice_readback":practice_meter.snapshot(),"pose_seam":seam_stats.duplicate(true),"pose_transition_enabled":pose_transition_enabled,
 				"fact_receipts":fact_receipts,"speech_playback":voice.result.duplicate(true),"speech_frames":speech_frames.duplicate(true),"witnessed_movement":witness,"hold_observed":hold and peak_pitch>.04,"constraints_ok":min_sleeve_alignment()>.99})
@@ -1274,8 +1342,8 @@ func _process(raw_dt:float) -> void:
 					drill_ended=true
 					info.text="連続稽古終了 ｜ 歩行 %d／%d\n実測を%d件保存 ｜ 採用設定 %d" % [int(drill_stats.get("walking",0)),drill_rounds,int(drill_stats.get("count",0)),int(drill_stats.get("selected",0))]
 					if drill_mixed:info.text=drill_line()+"\n連続稽古終了"
-					if partner_active or not unfamiliar_mode.is_empty():
-						info.text="AKARI ｜ 実演終了\n最後の結果を表示中。学習による更新は行っていません。" if not unfamiliar_mode.is_empty() else "AKARI ｜ 相手と作業の稽古終了\n最後のダメ出しは左に保持。初見と自然さの判定は別。"
+					if not scope_mode.is_empty() or partner_active or not unfamiliar_mode.is_empty():
+						info.text="AKARI ｜ 実演終了\n最後の結果を表示中。学習による更新は行っていません。" if not unfamiliar_mode.is_empty() and scope_mode.is_empty() else "AKARI ｜ 稽古終了\n最後のダメ出しは左に保持。初見と自然さの判定は別。"
 					else:
 						get_tree().create_timer(2.8).timeout.connect(func():get_tree().quit())
 				else:get_tree().quit()

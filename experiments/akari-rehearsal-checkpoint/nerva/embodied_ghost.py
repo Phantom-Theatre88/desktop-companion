@@ -35,6 +35,8 @@ class EmbodiedGhost(GoalGhost):
         subject = next((x for x in observation["visible"] if x["id"] == decision["object"]), {})
         if subject.get("detail") != "distant" or self.focus.obs:
             return decision
+        if subject.get("route_observed")=="unverified":
+            return {**decision,"reason":"look_from_here_until_route_is_understood"}
         prior = self.memory.trend(None, "self_approach:" + decision["object"], observation["place"], at) or {}
         drive = (self.runtime.curiosity + .4 * self.runtime.comfort - .7 * self.runtime.sleepiness
                  - .23 * min(2., prior.get("adverse", 0.)))
@@ -47,6 +49,26 @@ class EmbodiedGhost(GoalGhost):
         # Only observations cross the boundary; the director does not specify an action.
         path=event.get("path")
         addressed=event.get("addressed") is True
+        if event.get("kind")=="scope_evidence":
+            card=event.get("card",{})
+            scope_valid=card.get("issuer")==event.get("local_contact") and card.get("target")==original.get("object") and card.get("status")=="active" and path=="clear"
+            withdraw=card.get("status")=="withdrawn" and card.get("issuer")==event.get("local_contact")
+            traveled=max(0.,float(event.get("traveled_m",0.)))
+            options={"observe":.44+.16*self.runtime.curiosity,"pause":.28+.20*self.runtime.sleepiness}
+            if scope_valid:
+                options["proceed"]=.52+.34*self.runtime.curiosity-.24*self.runtime.sleepiness
+            if withdraw and traveled>.08 and event.get("rear_clear") is True:
+                options["retreat"]=.77
+            situation="verified" if scope_valid else ("withdrawn" if withdraw else "unconfirmed")
+            prior={}
+            for k in options:
+                e=self.memory.trend(None,"scope_choice:"+k,situation,at) or {}
+                pos=e.get("positive",0.);neg=e.get("adverse",0.)
+                options[k]+=.12*(pos-neg)/(2.+pos+neg)
+                prior[k]={"positive":pos,"adverse":neg}
+            action=max(options,key=options.get)
+            return {"step":original["step"],"id":original["id"],"action":action,"domain":"scope",
+                    "observation_key":situation,"scores":{k:round(v,3) for k,v in options.items()},"prior":prior}
         if event.get("kind")=="assistance_request":
             if path!="clear" or not addressed:raise ValueError("invalid assistance observation")
             need=float(event["partner_signal"])
@@ -91,6 +113,17 @@ class EmbodiedGhost(GoalGhost):
         if not body.get("constraints_ok") or result.get("action")!=d["action"]:
             return False
         action=d["action"]
+        if d.get("domain")=="scope":
+            b=body.get("scope_outcome",{})
+            if not b:return False
+            success=(b.get("reached") and not b.get("guard_intervened")) if action=="proceed" else (
+                b.get("back_distance_m",0.)>.12 and abs(b.get("end_offset_m",99.))<.07 and b.get("settled")) if action=="retreat" else (
+                action in {"pause","observe"} and b.get("forward_m",99)<.05)
+            state=HeartSnapshot(self.runtime.mood,self.runtime.comfort,self.runtime.elapsed_ms)
+            event=SemanticEvent(d["id"]+"-scope","scope_choice:"+action,at)
+            self.record(event,state,situation=d["observation_key"],outcome="positive" if success else "adverse",
+                        facts="body_readback:"+str(body["world_status"]))
+            return True
         if d.get("domain")=="assistance":
             reaction=body.get("partner_outcome",{})
             fate=reaction.get("partner")
