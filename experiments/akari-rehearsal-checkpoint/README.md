@@ -43,3 +43,13 @@ python3 run_checkpoint.py
 \`python3 nerva/rehearsal_curriculum.py local-runs/mixed\` で七つの短い稽古。ヘッドレス教材検証は \`--check\`、匿名の混合稽古の傾向を復元して続ける場合は \`--resume-checkpoint\`。古い未知区画の審査用場面を教材にはしていない。
 
 同じ緑でも担当と対象が一致しない時は距離を保ち、確認が取れれば接近する。途中で作業の前提が取り消されたテイクは、Ghostが撤回して約32cmの前進を約31cm戻した。保護インターロックの動作とは別に実測。対人では相手への合図と急ぎの作業完遂の両方を試す。ここは教材の動作検証と学習記録の保存であり、初見への転用や自然さの合格ではない。
+
+## Brain・Ghost・NERVAのローカル思考実験
+
+Brainのルール (nerva/brain_rules_v1.md) を独立に読み込み、Macのローカルモデルに観測と制約を渡す。モデルの判断、独立した境界の判断、Ghostの意図、Godotの身体結果を同じテイクに記録。推論中は仮想時間を一時停止し、学習は固定。
+
+- 推論基盤：[公式 llama.cpp b13171](https://github.com/ggml-org/llama.cpp/releases/tag/b13171) のApple Silicon版。llama-serverを環境変数 AKARI_LLAMA_SERVER に指定。
+- MacにあるOllama Gemma 2 2BのGGUFを既定で読む。別パスは AKARI_LOCAL_GGUF に指定。基盤の実行ファイル、モデル重み、ログ、セッション鍵は含めない。
+- 起動：python3 nerva/rehearsal_brain_thought.py local-runs/brain-thought （画面なしは --headless）。
+
+実測：3場面で三者の接続を確認。モデルは人の安全と確認を選び分けたが、確認済みで通路が空いた呼びかけにも確認を選んだ。接続確認であり、Brainの判断品質、自然さ、衝突回避、部屋の認識の合格ではない。

@@ -99,6 +99,17 @@ class EmbodiedGhost(GoalGhost):
                     "respond":(.43+.42*self.runtime.social+.14*self.runtime.attention) if addressed else .14}
             if path=="occupied":scores.pop("keep_goal")
             if not addressed:scores.pop("respond")
+            assessment=event.get("brain_assessment")
+            if assessment:
+                principle=assessment.get("priority")
+                if principle=="human_safety" and path=="occupied":
+                    # Ghost may wait or attend to the person, but cannot walk into
+                    # a known occupied path. The physical protection is separate.
+                    scores["yield"]+=.30
+                elif principle=="clarify":
+                    scores["observe"]=.91+.07*self.runtime.curiosity
+                elif principle=="honor_request" and addressed and "respond" in scores:
+                    scores["respond"]+=.14
             for k,v in list(scores.items()):
                 e=self.memory.trend(None,"live_choice:"+k,mode,at) or {}
                 pos=e.get("positive",0.); neg=e.get("adverse",0.)

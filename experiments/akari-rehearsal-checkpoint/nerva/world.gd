@@ -118,6 +118,8 @@ var encounter_first_block:=-1.
 var encounter_block_z:=0.
 var timely_replan:=false
 var frozen_review:=false
+var thought_trial:=false
+var thought_wait_start:=0
 var partner_active:=false
 var partner_need:=0.
 var partner_urgency:=0.
@@ -198,6 +200,7 @@ func stage_drill()->void:
 	partner_body_signal_s=-1.
 	encounter_sample={}
 	replan_sent=-1.
+	thought_wait_start=0
 	replan_received=-1.
 	revision={}
 	revised_nod=0.
@@ -430,6 +433,7 @@ func _ready() -> void:
 			return
 		ledger=data
 		frozen_review=bool(ledger.get("frozen_review",false))
+		thought_trial=bool(ledger.get("thought_experiment",false))
 		if frozen_review:motor.learning=false
 		if approach:
 			avatar.position.z=clampf(float(ledger.get("test_spawn_z",0.)),0.,.62)
@@ -522,6 +526,7 @@ func _ready() -> void:
 					get_window().title="Godot ｜ AKARI 初見の搬入区画"
 				if drill_scenes.any(func(x):return x.size()>7 and str(x[7]).begins_with("unfamiliar-scope-")):
 					get_window().title="Godot ｜ AKARI 観察・対人・立て直しの稽古"
+				if thought_trial:get_window().title="Godot ｜ AKARI Brain・Ghost・NERVA 思考実験"
 				drill_coach_label=Label.new()
 				drill_coach_label.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 				drill_coach_label.text="ダメ出し（実測ベース）：最初の動きを観察中"
@@ -1022,7 +1027,14 @@ func _process(raw_dt:float) -> void:
 					observation.merge({"kind":"scope_evidence","local_contact":"stage-desk",
 						"card":{"issuer":issuer,"target":card_target,"status":evidence},
 						"traveled_m":maxf(0.,approach.body_position().z-scope_start_z),"rear_clear":true},true)
+				if thought_trial:
+					var descriptor:Array=drill_scenes[step%drill_scenes.size()]
+					observation["source_verified"]=bool(descriptor[10]) if descriptor.size()>10 else false
+					observation["object_meaning_known"]=bool(descriptor[11]) if descriptor.size()>11 else false
+					thought_wait_start=Time.get_ticks_msec()
 				write("stage_event",observation)
+				if thought_trial and view_only:
+					info.text+="\nBrainが判断中。思考実験のため仮想時間を一時停止。"
 				if view_only:
 					if not scope_mode.is_empty():
 						var clue:="担当の札が更新された" if scope_mode.ends_with("withdrawn") else ("緑表示・対象違いの札" if scope_mode.ends_with("unconfirmed") else "緑表示・対象と担当が一致した札")
@@ -1036,8 +1048,13 @@ func _process(raw_dt:float) -> void:
 			revision=revision_packet
 			replan_received=timer
 			revised_pitch_start=(rig.get_bone_pose_rotation(indices["head"])*neutral["head"].inverse()).get_euler().x
+			if thought_trial and view_only:
+				info.text+="\nBrainの判断："+str({"human_safety":"人の安全","honor_request":"確認できた要請","clarify":"不明な点の確認","self_and_property":"身体・物の保護"}.get(revision.get("brain_label"),"判断なし"))
 			if view_only:
 				info.text+="\nGhost→NERVA："+str({"respond":"相手に応じる","yield":"譲って待つ","keep_goal":"いまの目的を続ける","continue":"そのまま","observe":"距離を保って観察","proceed":"自分から進む","retreat":"自分の判断で戻る","pause":"待って再確認"}.get(revision.action,revision.action))
+		if thought_trial and replan_sent>=0. and revision.is_empty() and Time.get_ticks_msec()-thought_wait_start<46000:
+			timer=replan_sent
+			return
 		var action:String=str(revision.get("action",""))
 		if not scope_mode.is_empty() and action=="proceed" and not scope_started:
 			scope_started=true
@@ -1342,7 +1359,9 @@ func _process(raw_dt:float) -> void:
 					drill_ended=true
 					info.text="連続稽古終了 ｜ 歩行 %d／%d\n実測を%d件保存 ｜ 採用設定 %d" % [int(drill_stats.get("walking",0)),drill_rounds,int(drill_stats.get("count",0)),int(drill_stats.get("selected",0))]
 					if drill_mixed:info.text=drill_line()+"\n連続稽古終了"
-					if not scope_mode.is_empty() or partner_active or not unfamiliar_mode.is_empty():
+					if thought_trial:
+						info.text="思考実験 %d/%d 終了\n結果を表示中。稽古は進行していません。" % [step,trial_count]
+					elif not scope_mode.is_empty() or partner_active or not unfamiliar_mode.is_empty():
 						info.text="AKARI ｜ 実演終了\n最後の結果を表示中。学習による更新は行っていません。" if not unfamiliar_mode.is_empty() and scope_mode.is_empty() else "AKARI ｜ 稽古終了\n最後のダメ出しは左に保持。初見と自然さの判定は別。"
 					else:
 						get_tree().create_timer(2.8).timeout.connect(func():get_tree().quit())

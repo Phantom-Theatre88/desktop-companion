@@ -37,7 +37,7 @@ def ask_when_needed(ghost,brain,seen,stamp):
             label=thing['id']
             return brain.ask(subject,f'稽古場の観測で {label} が見えた。今ある観察だけで意味が分かるか。根拠と不明点を分けて教えて。')
     return None
-async def living(folder,*,cycles=0,visible=False,control=None,accelerated=False,capture=False,continuous=False,world_base=None,embodied=False,mouth_review=False,speech_cut_after=None,practice_mode="off",practice_demo=False,practice_scenes=None,practice_progress=None,practice_feet_view=False,practice_target=None,practice_jointed_arms=False,practice_open_stride=False,practice_torso_counter=False,practice_mixed=False,practice_class=MotorPractice,practice_live=False,practice_replan=False,assessment=False,review_hold_s=0):
+async def living(folder,*,cycles=0,visible=False,control=None,accelerated=False,capture=False,continuous=False,world_base=None,embodied=False,mouth_review=False,speech_cut_after=None,practice_mode="off",practice_demo=False,practice_scenes=None,practice_progress=None,practice_feet_view=False,practice_target=None,practice_jointed_arms=False,practice_open_stride=False,practice_torso_counter=False,practice_mixed=False,practice_class=MotorPractice,practice_live=False,practice_replan=False,assessment=False,review_hold_s=0,brain_thought=None):
     folder.mkdir(mode=0o700,parents=True,exist_ok=True)
     mutex=(folder/'session.lock').open('a')
     try:fcntl.flock(mutex,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -126,7 +126,7 @@ async def living(folder,*,cycles=0,visible=False,control=None,accelerated=False,
             if requested is not None:recent[requested]=step
             answers=[] if protected else [x for rid in recent if (x:=brain.result(rid)) is not None]
             for x in answers:recent.pop(x['request_id'],None)
-            reply['stage_status']='Brain: '+('接続中' if brain.connected else '切断・Ghostは続行')+'\n'+reply['reason']
+            reply['stage_status']='Brain: '+('ローカル推論と接続' if brain_thought and brain_thought.online else ('接続中' if brain.connected else '切断・Ghostは続行'))+'\n'+reply['reason']
             if continuous:
                 reply['stage_status']+=f"\n稽古場 {seen['place']} ／ 環境進行 {seen.get('world_beat',0)}"
             affect=reply['ghost_affect']
@@ -150,9 +150,19 @@ async def living(folder,*,cycles=0,visible=False,control=None,accelerated=False,
                     event=transport.received.get('stage_event',{})
                     if event.get('step')==step and event.get('id')==uid:break
                     await asyncio.sleep(.012)
-                decision=g.revise_in_scene(seen,event,reply,stamp)
-                interrupt={'observation':event,'decision':decision}
-                await transport.send('stage_revision',decision)
+                assessment_record=None
+                if brain_thought:
+                    try:
+                        assessment_record=await asyncio.to_thread(brain_thought.review,seen,event,reply)
+                        print(f"Brain {step+1:02d}｜判断 {assessment_record['model_priority']} → 境界適用 {assessment_record['priority']}｜{assessment_record['summary']}",flush=True)
+                    except Exception as failure:
+                        assessment_record={"engine":"local","priority":"clarify","summary":"No validated Brain answer. No instruction released.","error":type(failure).__name__}
+                        print(f"Brain {step+1:02d}｜判断を取得できず：{type(failure).__name__}",flush=True)
+                choice_event=dict(event,brain_assessment=assessment_record) if assessment_record else event
+                decision=g.revise_in_scene(seen,choice_event,reply,stamp)
+                interrupt={'observation':event,'decision':decision,'brain_assessment':assessment_record}
+                payload={**decision,"brain_label":assessment_record.get("priority","") if assessment_record else ""}
+                await transport.send('stage_revision',payload)
             replan_task=asyncio.create_task(revise_in_scene()) if practice_replan else None
             try:
                 body=await transport.incoming(app,'finish',lambda x:x['step']==step and x['id']==uid)
@@ -203,7 +213,8 @@ async def living(folder,*,cycles=0,visible=False,control=None,accelerated=False,
                   'elapsed_ms':g.runtime.elapsed_ms,'ghost_before_body':before,'ghost_after_body':after,'replan':interrupt}
             trace_app(db,run,step,data,[x['request_id'] for x in answers])
             dump(folder/'status.json',{'state':'running','step':step+1,'run':run,'brain_connected':brain.connected,
-                                      'reconnects':transport.resume_count,'last_intent':reply['intent'],'last_result':body['world_status'],'heartbeat_ms':wall()})
+                                      'reconnects':transport.resume_count,'last_intent':reply['intent'],'last_result':body['world_status'],'heartbeat_ms':wall(),
+                                      'thought_engine_connected':bool(brain_thought and brain_thought.online)})
             if not accelerated:print(f"{step:03d} {reply['intent']} / {body['world_status']} Brain:{'ON' if brain.connected else 'OFF'}",flush=True)
             feedback=practice_progress(data) if practice_progress else None
             ack={'step':step}
@@ -229,6 +240,9 @@ async def living(folder,*,cycles=0,visible=False,control=None,accelerated=False,
             if wait_task and wait_task.done():wait_task.result()
         if wait_task:await asyncio.wait_for(wait_task,8)
         if practice_scenes and visible and not interactive:
+            if review_hold_s:
+                dump(folder/'status.json',{'state':'review','step':step,'run':run,'heartbeat_ms':wall(),
+                                           'thought_engine_connected':bool(brain_thought and brain_thought.online)})
             try:await asyncio.wait_for(app.wait(),max(4.2,review_hold_s))
             except TimeoutError:pass
         return {'process':os.getpid(),'run':run,'steps':step,'brain':brain.stats,'restore_ms':g.resume_gap,
