@@ -184,7 +184,25 @@ async def living(folder,*,cycles=0,visible=False,control=None,accelerated=False,
                 cut_task=asyncio.create_task(stop_voice())
             interrupt=None
             exchanges=[]
+            settled_brain=None
             scene_finished=False
+            async def drain_body_feedback(fallback=()):
+                if not rehearsal or assessment:return
+                packets={seq:data for (take,seq),data in transport.body_feedback.items() if take==uid}
+                for data in fallback:
+                    if isinstance(data,dict) and data.get("id")==uid:
+                        packets.setdefault(data.get("feedback_seq"),data)
+                for seq,data in sorted(packets.items()):
+                    if data.get("step")!=step:continue
+                    result=rehearsal.body_feedback(g,data)
+                    if not result:continue
+                    prev=result["heart_before"]; actual=result["heart_after"]
+                    print(f"身体→Ghost｜{data['kind']} t={data['world_s']:.2f}s ｜ 注意 {prev['attention']:.2f}→{actual['attention']:.2f} / 安心 {prev['comfort']:.2f}→{actual['comfort']:.2f}",flush=True)
+                    await show_heart('body_return',{'body':data['kind'],'senses':['vision','touch'] if data['kind']=='interrupted_stop' else ['touch']})
+            async def watch_body():
+                while not scene_finished:
+                    await drain_body_feedback()
+                    await asyncio.sleep(.022)
             async def revise_in_scene():
                 nonlocal interrupt
                 last=0
@@ -197,6 +215,7 @@ async def living(folder,*,cycles=0,visible=False,control=None,accelerated=False,
                     multi=coupled and 'seq' in event
                     if multi:last=event['seq']
                     if rehearsal:
+                        await drain_body_feedback()
                         event=rehearsal.during(g,seen,event,wall())
                         await show_heart('observed',{'senses':[k for k,v in event['rehearsal_input']['senses'].items()
                                                                if v['status']=="observed"]})
@@ -221,6 +240,7 @@ async def living(folder,*,cycles=0,visible=False,control=None,accelerated=False,
                     await transport.send('stage_revision',payload)
                     if not multi:return
             replan_task=asyncio.create_task(revise_in_scene()) if practice_replan else None
+            feedback_task=asyncio.create_task(watch_body()) if rehearsal else None
             try:
                 if coupled and world_base and json.loads((world_base/'world-clock.json').read_text()).get('coached_course'):
                     deadline=time.monotonic()+48.
@@ -245,9 +265,31 @@ async def living(folder,*,cycles=0,visible=False,control=None,accelerated=False,
                     if not replan_task.done():replan_task.cancel()
                     res=await asyncio.gather(replan_task,return_exceptions=True)
                     if isinstance(res[0],Exception):raise res[0]
+                if feedback_task:
+                    if not feedback_task.done():feedback_task.cancel()
+                    feedback_result=await asyncio.gather(feedback_task,return_exceptions=True)
+                    if isinstance(feedback_result[0],Exception):raise feedback_result[0]
                 if cut_task:
                     cut_task.cancel()
                     await asyncio.gather(cut_task,return_exceptions=True)
+            if rehearsal:
+                await drain_body_feedback(body.get('body_feedback') or [])
+                if rehearsal.motion_events:
+                    pending=max(e["event"]["world_s"] for e in rehearsal.motion_events)
+                    included=[e["world_s"] for exchange in exchanges
+                        for e in ((exchange.get("brain_assessment") or {}).get("observed") or {}).get("rehearsal_input",{}).get("body_feedback",[])]
+                    if not included or max(included)<pending:
+                        # If the final contact/step came after the last normal review, close the
+                        # reasoning loop with actual measurements, not the planned action.
+                        from rehearsal_conditions import snapshot
+                        last=rehearsal.motion_events[-1]["event"]
+                        context=seen["rehearsal_input"]
+                        current={k:context[k] for k in ("place","body_condition","relationship","relevant_experience")}
+                        current["heart"]=snapshot(g)
+                        facts={k:last[k] for k in ("kind","world_s","path_now","speed_m_s","grounded") if k in last}
+                        obs={"kind":"body_return","path":last.get("path_now"),"returned_body":facts,"rehearsal_input":current}
+                        settled_brain=await asyncio.to_thread(brain_thought.review,seen,obs,reply)
+                        print(f"Ghost→Brain｜身体の結果を再読：{settled_brain['priority']}｜{settled_brain['summary']}",flush=True)
             media=reply.pop('speech_media',None)
             if media:
                 reply['speech_media']={k:v for k,v in media.items() if k!='weights'}
@@ -318,7 +360,7 @@ async def living(folder,*,cycles=0,visible=False,control=None,accelerated=False,
                 rehearsal.return_tactile(g, sensory_result, body)
                 await show_heart('result',{'body':body['world_status']})
             if not assessment:g.checkpoint(at_ms=stamp)
-            data={'rehearsal_result':sensory_result,'initial_brain':initial_brain if rehearsal else None,'run':run,'step':step,'seen':seen,'intent':reply,'body':body,
+            data={'body_return':list(rehearsal.motion_events) if rehearsal else [],'body_return_brain':settled_brain,'rehearsal_result':sensory_result,'initial_brain':initial_brain if rehearsal else None,'run':run,'step':step,'seen':seen,'intent':reply,'body':body,
                   'character_reconnects':transport.resume_count,'brain_connected':brain.connected,'brain_query':requested,'brain_answers':answers,'movement_practice':practice_result,
                   'elapsed_ms':g.runtime.elapsed_ms,'ghost_before_body':before,'ghost_after_body':after,'replan':interrupt,'exchanges':exchanges}
             trace_app(db,run,step,data,[x['request_id'] for x in answers])

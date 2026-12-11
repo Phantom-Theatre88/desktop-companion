@@ -11,6 +11,11 @@ const Approach=preload("res://nerva/approach_motor.gd")
 const HeartHUD=preload("res://nerva/heart_hud.gd")
 var heart_hud:Control
 var heart_gate:=false
+var body_feedback_seq:=0
+var body_feedback_rows:Array=[]
+var body_blocked_motion:Dictionary={}
+var body_last_speed:=0.
+var body_was_stopped:=false
 const DETAIL_ITEM:="fixture_label"
 const CART:="crossing_cart"
 var approach:RefCounted
@@ -192,6 +197,11 @@ func stage_drill()->void:
 	coupled_crossing=0.
 	coupled_motion_enabled=false
 	coupled_history.clear()
+	body_feedback_seq=0
+	body_feedback_rows.clear()
+	body_blocked_motion.clear()
+	body_last_speed=0.
+	body_was_stopped=false
 	var scene:Array=drill_scenes[step%drill_scenes.size()]
 	if coached_course:
 		var meta:Dictionary=scene.back() if scene.back() is Dictionary else {}
@@ -654,6 +664,14 @@ func write(name:String,payload:Dictionary) -> void:
 	if socket and socket.get_ready_state()==WebSocketPeer.STATE_OPEN:
 		var error:=socket.send_text(JSON.stringify({"kind":name,"data":payload}))
 		if error!=OK:push_warning("Character message %s failed: %s" % [name,error_string(error)])
+func send_motion_feedback(kind:String, actual:Dictionary)->void:
+	if not heart_hud and not FileAccess.file_exists(dir.path_join("heart-hud")):return
+	body_feedback_seq+=1
+	var event:=actual.duplicate(true)
+	event.merge({"step":step,"id":received.id,"feedback_seq":body_feedback_seq,"kind":kind,"world_s":timer})
+	body_feedback_rows.append(event)
+	write("body_feedback",event)
+
 func read(name:String) -> Variant:
 	return mailbox.get(name)
 func advance_world() -> void:
@@ -1229,7 +1247,30 @@ func _process(raw_dt:float) -> void:
 				if not revision.is_empty() or timer-unfamiliar_shift>.26:
 					scope_guard=true
 					permitted_path=false
+			var body_moving_before:bool=approach.moving
+			var before_hip_z:float=approach.base_z+float(approach.driver.travel) if approach.driver!=null else avatar.position.z
+			var occupied_now:bool=encounter_sample.get("effect","")=="shared_space_interrupted"
+			if occupied_now and body_moving_before and motor_on and body_on and body_blocked_motion.is_empty() and not body_was_stopped:
+				body_blocked_motion={"path_at_braking":"occupied","object_observed":"person",
+					"brake_at_s":timer,"pre_speed_m_s":body_last_speed,"pre_z_m":before_hip_z}
 			approach.update(dt,motor_on and body_on,permitted_path and action not in ["yield","respond","retreat","observe","pause"])
+			var after_hip_z:float=approach.base_z+float(approach.driver.travel) if approach.driver!=null else avatar.position.z
+			var measured_speed:=absf(after_hip_z-before_hip_z)/maxf(.001,dt)
+			if body_moving_before and not approach.moving and not body_blocked_motion.is_empty() and motor_on and body_on:
+				var grounded:bool=approach.driver!=null and approach.driver.stationary() and approach.driver.foot_roll_settled()
+				if grounded and approach.interrupted and not approach.unavailable:
+					var feedback:=body_blocked_motion.duplicate()
+					feedback.merge({"grounded":true,"z_m":after_hip_z,"speed_m_s":measured_speed,
+						"support_error_m":approach.max_contact,"path_now":"occupied" if occupied_now else "clear",
+						"with_revision":str(revision.get("action",""))})
+					send_motion_feedback("interrupted_stop",feedback)
+					body_was_stopped=true
+				body_blocked_motion.clear()
+			elif body_was_stopped and not occupied_now and approach.moving and measured_speed>.045 and motor_on and body_on:
+				send_motion_feedback("resumed_motion",{"z_m":after_hip_z,"speed_m_s":measured_speed,
+					"support_error_m":approach.max_contact,"path_now":"clear"})
+				body_was_stopped=false
+			if body_moving_before and measured_speed>.04:body_last_speed=measured_speed
 			if before_shift!=avatar.position.z:
 				motor.apply(0.,received,requested,pitch,motor_on and body_on)
 			if timer>=approach_t:
@@ -1480,7 +1521,7 @@ func _process(raw_dt:float) -> void:
 				"settled":(scope_back.driver.stationary() if scope_back and scope_back.driver else (not approach.moving)),
 				"guard_intervened":scope_guard,"body_revision":action}
 			if coupled_rehearsal:seen_revision["same_scene"]=coupled_history.duplicate(true)
-			write("finish",{"scope_outcome":scope_outcome,"unfamiliar_outcome":unfamiliar_outcome,"partner_outcome":partner_outcome,"revision_readback":seen_revision,"motor":physical,"locomotion":locomotion,"reflex":reflex.duplicate(true),"cart_gaze":gaze,"step":step,"id":received.id,"object":target,"world_status":status,
+			write("finish",{"body_feedback":body_feedback_rows.duplicate(true),"scope_outcome":scope_outcome,"unfamiliar_outcome":unfamiliar_outcome,"partner_outcome":partner_outcome,"revision_readback":seen_revision,"motor":physical,"locomotion":locomotion,"reflex":reflex.duplicate(true),"cart_gaze":gaze,"step":step,"id":received.id,"object":target,"world_status":status,
 				"head_yaw":yaw,"first_yaw":first_yaw,"peak_yaw":peak_yaw,"peak_pitch":peak_pitch,"requested_yaw":requested,
 				"practice_readback":practice_meter.snapshot(),"pose_seam":seam_stats.duplicate(true),"pose_transition_enabled":pose_transition_enabled,
 				"fact_receipts":fact_receipts,"speech_playback":voice.result.duplicate(true),"speech_frames":speech_frames.duplicate(true),"witnessed_movement":witness,"hold_observed":hold and peak_pitch>.04,"constraints_ok":min_sleeve_alignment()>.99})

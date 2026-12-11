@@ -10,6 +10,7 @@ class CharacterPort:
         self.secret=secrets.token_urlsafe(24)
         self.received={}
         self.send_last={}
+        self.body_feedback={}
         self.link=None
         self.wakeup=asyncio.Event()
         self.resume_count=0
@@ -41,7 +42,15 @@ class CharacterPort:
                 if kind=='resume':
                     self.resume_count+=1
                     for frame in self.send_last.values():await ws.send(frame)
-                elif kind in ('seen','finish','stage_event'):
+                elif kind=='body_feedback':
+                    seq=data.get('feedback_seq')
+                    ident=data.get('id')
+                    if isinstance(ident,str) and type(seq) is int and 1<=seq<=64:
+                        self.body_feedback[(ident,seq)]=data
+                        while len(self.body_feedback)>64:
+                            self.body_feedback.pop(next(iter(self.body_feedback)))
+                        self.wakeup.set()
+                elif kind in ('seen','finish','stage_event'): 
                     self.received[kind]=data
                     self.wakeup.set()
         except ConnectionClosed:

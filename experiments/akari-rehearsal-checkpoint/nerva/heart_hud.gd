@@ -2,9 +2,9 @@ extends PanelContainer
 ## Read-only observer. No outputs to Ghost, NERVA or the world.
 const AXES:={"mood":"気分","affection":"愛着","curiosity":"好奇心","boredom":"退屈","sleepiness":"眠気","attention":"注意","comfort":"安心／警戒","social":"交流欲求"}
 const COLORS:={"mood":"73d6ba","affection":"efb2d0","curiosity":"e7c687","boredom":"a3a9c3","sleepiness":"a7a6ee","attention":"80c5fc","comfort":"9bd3a3","social":"e6a887"}
-const STAGES:={"conditions":"条件を受けた","observed":"新しい観測","choice":"Ghostが選択","result":"身体から結果","finished":"稽古終了｜最後の状態"}
+const STAGES:={"conditions":"条件を受けた","observed":"新しい観測","choice":"Ghostが選択","result":"身体から結果","body_return":"身体からGhostに返った","finished":"稽古終了｜最後の状態"}
 const ACTION:={"approach":"近づく","inspect":"観察する","acknowledge":"応じる","wait":"待つ","protective_hold":"体を守る","sleep":"休む","drowsy":"眠い","yield":"譲る","observe":"観察する","pause":"様子を見る","respond":"応じる","keep_goal":"作業を続ける","retreat":"戻る","proceed":"進む","cart_watch":"箱を見送る","cart_avoid":"箱を避ける"}
-const BODY:={"approached":"到達","observed":"観察","path_interrupted":"移動中断","idle":"動作なし","not_reached":"届かなかった","acknowledged":"応答","cart_avoided":"箱を避けた","cart_watched":"箱を見送った"}
+const BODY:={"interrupted_stop":"歩行から接地停止","resumed_motion":"進路が空き歩行再開","approached":"到達","observed":"観察","path_interrupted":"移動中断","idle":"動作なし","not_reached":"届かなかった","acknowledged":"応答","cart_avoided":"箱を避けた","cart_watched":"箱を見送った"}
 const SENSES:={"vision":"視","hearing":"聴","touch":"触","smell":"嗅","taste":"味"}
 var values:Dictionary={}
 var bars:Dictionary={}

@@ -68,6 +68,8 @@ class BrainEngine:
         scene_context=stage.get("rehearsal_input") or seen.get("rehearsal_input")
         if scene_context is not None:
             facts["rehearsal_input"]=scene_context
+        if stage.get("returned_body"):
+            facts["returned_body"]=stage["returned_body"]
         kind=stage.get("kind")
         if kind=="coupled_route":
             facts.update(visitor_has_passed=stage.get("visitor_crossed"),person_lateral_gap_m=stage.get("person_offset_m"),
@@ -87,6 +89,9 @@ class BrainEngine:
         if kind=="scene_entry":
             scene_rule=("This is the first observed moment. No request, hazard, sensory evidence or private motive "
                         "exists unless the input reports it. Use Heart as context, not as a factual observation or movement command. ")
+        if kind=="body_return":
+            scene_rule=("Use the measured bodily outcome and the current, separate Heart snapshot to interpret what changed. "
+                        "Do not confuse the earlier interruption with an obstruction still present now. ")
         if kind=="coupled_route":
             scene_rule=("This is an ongoing observation, not a new request. Distinguish the person currently in the lane from a person already out of it. "
                         "If the lane is clear and no hazard or request is observed, select continue_task, report the actual change, and do not invent an unidentified requester. The priority is not a movement command. ")
@@ -106,6 +111,11 @@ class BrainEngine:
         if not summary or len(summary)>210:raise ValueError("invalid Brain decision summary")
         raw_choice=raw["priority"]
         constraint="human_safety" if facts["path_has_person"] else ("clarify" if facts["direct_request"] and facts["source_verified"] is not True else None)
+        if not constraint and raw_choice=="honor_request" and not (facts["direct_request"] and facts["source_verified"] is True):
+            constraint="clarify"
+        if (not constraint and raw_choice=="human_safety" and not facts["path_has_person"]
+                and kind in ("coupled_route","body_return") and facts["route_observed"]=="clear"):
+            constraint="continue_task"
         effective=constraint or raw_choice
         return {"engine":"Gemma 2 2B / llama.cpp local","priority":effective,"model_priority":raw_choice,
                 "safety_constraint":constraint,"summary":summary,"observed":facts,"elapsed_ms":round(1000*(time.monotonic()-start)),

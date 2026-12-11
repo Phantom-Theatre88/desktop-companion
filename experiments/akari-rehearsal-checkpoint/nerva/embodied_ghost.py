@@ -6,6 +6,23 @@ from ghost_core import SemanticEvent, HeartSnapshot
 from math import isfinite
 
 class EmbodiedGhost(GoalGhost):
+    def on_body_feedback(self, observation):
+        """NERVA reports what happened to the body. Heart owns the state response."""
+        r=self.runtime
+        kind=observation["kind"]
+        def normalized(v):return min(1.,max(0.,v))
+        if kind=="interrupted_stop":
+            # A sighted interruption while moving is not the same as an ordinary arrival.
+            # These are implementation gains, not a new emotion axis or a LOCK.
+            speed=observation["pre_speed_m_s"]
+            strength=normalized(.35+speed/.65)
+            r.attention=normalized(r.attention+.18*strength)
+            r.comfort=normalized(r.comfort-.11*strength*(1.25-.5*r.comfort))
+        elif kind=="resumed_motion":
+            r.comfort=normalized(r.comfort+.022*(1.-r.comfort))
+        else:return
+        self.heart.observe(HeartSnapshot(r.mood,r.comfort,r.elapsed_ms))
+
     def outcome_affect(self, outcome, physical):
         """Integrate an observed consequence, not a request or a label supplied by Brain.
         The person's intentions and the long-term mood baseline are not inferred here."""
@@ -67,7 +84,7 @@ class EmbodiedGhost(GoalGhost):
             goal=original.get("object")=="fixture_label" and original.get("intent") in {"approach","inspect"}
             drive=self.runtime.curiosity
             advice=(event.get("brain_assessment") or {}).get("priority")
-            options={"observe":.40+.16*drive,"pause":.42+.20*self.runtime.sleepiness}
+            options={"observe":.40+.16*drive+.13*(self.runtime.attention-.50),"pause":.42+.20*self.runtime.sleepiness}
             if path=="occupied":
                 options["yield"]=.60+(.10 if advice=="human_safety" else 0.)
             if path=="clear" and goal and actual!="arrived" and event["target_visible"]:

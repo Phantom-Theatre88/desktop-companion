@@ -84,9 +84,12 @@ class Lesson:
         eligible=[(sum(x for x,_ in a)/len(a),i) for i,a in scores.items() if a and all(ok for _,ok in a)]
         return min(eligible,default=(9.,0))[1]
 
-async def main(root,headless,seed,resume,inputs=None,varied=False,heart_gate=False,source=None):
+async def main(root,headless,seed,resume,inputs=None,varied=False,heart_gate=False,source=None,body_loop_check=False):
     root.mkdir(parents=True,exist_ok=resume)
-    names=varied_course(seed) if varied else course(seed); scenes=tuple(s for _,s in names)
+    names=varied_course(seed) if varied else course(seed)
+    if body_loop_check:
+        names=(names[0],("interlude",scene("heart-uninterrupted","solo",1.34,"基準｜障害のない接近・到着")))
+    scenes=tuple(s for _,s in names)
     plans=[dict(role=role,place=s[8],condition=s[6],world=s[-1] if isinstance(s[-1],dict) else {}) for role,s in names]
     profile=root/"稽古入力.json"
     if resume and profile.is_file():inputs=json.loads(profile.read_text())
@@ -222,5 +225,6 @@ if __name__=="__main__":
     p.add_argument("--varied",action="store_true")
     p.add_argument("--heart-gate",action="store_true")
     p.add_argument("--source",type=Path)
+    p.add_argument("--body-loop-check",action="store_true")
     a=p.parse_args()
-    asyncio.run(main(a.path.resolve(),a.headless,a.seed,a.resume,json.loads(a.inputs.read_text()) if a.inputs else None,a.varied,a.heart_gate,a.source))
+    asyncio.run(main(a.path.resolve(),a.headless,a.seed,a.resume,json.loads(a.inputs.read_text()) if a.inputs else None,a.varied,a.heart_gate,a.source,a.body_loop_check))

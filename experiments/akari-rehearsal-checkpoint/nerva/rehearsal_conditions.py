@@ -106,8 +106,10 @@ class RehearsalInput:
         self.scenes={k:condition(v) for k,v in profile.get("by_scene",{}).items()}
         self.previous=deque(maxlen=3)
         self.last_visual=set()
+        self.motion_events=[]
 
     def begin(self,g,seen,at,uid):
+        self.motion_events=[]
         conf={**self.base,**self.scenes.get(seen["place"],{})}
         g.advance(max(0,at-g._event_wall))
         g._event_wall=at
@@ -150,10 +152,33 @@ class RehearsalInput:
                 "strength":None,"origin":"measured_body_stance","support_error_m":b.get("support_error_m")}]}
         if stage.get("sensory_sound"):
             apply_perception(g,{"senses":senses})
+        # A compact factual receipt travels back to Brain on the next in-scene turn.
+        returned=[{k:x["event"][k] for k in ("kind","world_s","path_now","speed_m_s","pre_speed_m_s","grounded")
+                   if k in x["event"]} for x in self.motion_events[-2:]]
         packet={**initial,"observation_id":f"{initial['observation_id']}:{stage.get('seq',1)}",
-                "senses":senses,"heart":snapshot(g),
+                "senses":senses,"heart":snapshot(g),"body_feedback":returned,
                 "preceding":{**initial["preceding"],"first_observation":initial["senses"]}}
         return {**stage,"rehearsal_input":packet}
+
+    def body_feedback(self,g,event):
+        kind=event.get("kind")
+        if kind not in {"interrupted_stop","resumed_motion"}:return None
+        seq=event.get("feedback_seq")
+        if type(seq) is not int or not 1<=seq<=64:return None
+        if any(e["event"]["feedback_seq"]==seq for e in self.motion_events):return None
+        for k in ("z_m","world_s","speed_m_s","support_error_m"):
+            v=event.get(k)
+            if type(v) not in (int,float) or not isfinite(v) or abs(v)>60:return None
+        if kind=="interrupted_stop":
+            speed=event.get("pre_speed_m_s")
+            if (event.get("grounded") is not True or event.get("path_at_braking")!="occupied"
+                    or type(speed) not in (int,float) or not isfinite(speed) or not .04<=speed<=2.):return None
+        elif event.get("path_now")!="clear":return None
+        before=snapshot(g)
+        g.on_body_feedback(event)
+        result={"event":dict(event),"heart_before":before,"heart_after":snapshot(g)}
+        self.motion_events.append(result)
+        return result
 
     def finish(self,b):
         events=[]
