@@ -1,0 +1,10 @@
+config_version=5
+[application]
+config/name="AKARI Rehearsal Lab"
+run/main_scene="res://stage.tscn"
+[display]
+window/size/viewport_width=1050
+window/size/viewport_height=700
+[rendering]
+renderer/rendering_method="gl_compatibility"
+

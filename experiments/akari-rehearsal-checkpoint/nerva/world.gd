@@ -1,0 +1,1161 @@
+extends "res://live_stage.gd"
+# WORLD provides only observable objects and geometry, not an assigned purpose.
+var dir:String
+const Motor=preload("res://nerva/motor.gd")
+var motor:RefCounted
+const SpeechActor=preload("res://nerva/speech_actor.gd")
+var voice:Node
+var mouth_review:=false
+var speech_frames:Array=[]
+const Approach=preload("res://nerva/approach_motor.gd")
+const DETAIL_ITEM:="fixture_label"
+const CART:="crossing_cart"
+var approach:RefCounted
+var approach_trace:Array=[]
+var approach_t:=0.
+var last_body_result:=""
+var withdrawal:RefCounted
+var cart_held_x:=-.72
+var cart_last_beat:=-1
+var cart_reacted:=false
+var reflex:Dictionary={}
+var cart_seen:=false
+var cart_motion_seen:=false
+var cart_visible_beat:=-1
+var cart_follow_trace:Array=[]
+var cart_follow_next:=0.
+var cart_start_z:=0.
+var cart_notice_ms:=0
+var cart_decision_ms:=0
+var processed_cart_beat:=-2
+var gaze_pitch:=0.
+
+
+const ACTION_NAMES:={"cart_watch":"箱を見送り、その場にいる","cart_avoid":"箱を見ながら避ける","approach":"近づく","inspect":"観察する","acknowledge":"応じる","wait":"待つ",
+	"sleep":"休む","drowsy":"眠気で休む","protective_hold":"体を守る"}
+const RESULT_NAMES:={"cart_avoided":"視線を保って回避","cart_watched":"視線を保って見送り","cart_reflex":"反射で回避","cart_not_tracked":"追視を確認できず","approached":"到達","path_interrupted":"進路が塞がり中断","not_reached":"届かなかった",
+	"body_unavailable":"身体停止中","observed":"観察できた","idle":"対象なし","occluded":"視界が遮られた",
+	"not_aligned":"向き切れなかった","acknowledged":"応答できた"}
+var socket:WebSocketPeer
+var motor_on:=true
+var ghost_switch:=true
+var body_on:=true
+var hip_origin_x:=0.
+var convergence_yaw:=0.
+var convergence_pitch:=0.
+var mailbox:Dictionary={}
+var link_down:=true
+var socket_retry:=0.
+var port_url:=""
+var reconnects:=0
+var heartbeat_next:=0
+func poll_socket()->void:
+	var now:=Time.get_ticks_msec()/1000.
+	if not ghost_switch:
+		if socket:socket.poll()
+		link_down=true
+		return
+	if not socket or socket.get_ready_state()==WebSocketPeer.STATE_CLOSED:
+		link_down=true
+		if now<socket_retry:return
+		socket_retry=now+.30
+		var name:=dir.path_join("local-character.json")
+		if not FileAccess.file_exists(name):return
+		var config:Variant=JSON.parse_string(FileAccess.get_file_as_string(name))
+		if not config is Dictionary:return
+		var new_url:=str(config.url)
+		if port_url!="" and port_url!=new_url:
+			voice.end("disconnected")
+			step=0
+			phase=0
+			timer=0.
+			mailbox.clear()
+			received.clear()
+		port_url=new_url
+		socket=WebSocketPeer.new()
+		socket.inbound_buffer_size=1_048_576
+		socket.outbound_buffer_size=1_048_576
+		if socket.connect_to_url(port_url)!=OK:return
+	socket.poll()
+	if socket.get_ready_state()!=WebSocketPeer.STATE_OPEN:
+		link_down=true
+		return
+	if link_down:
+		reconnects+=1
+		link_down=false
+		socket.send_text(JSON.stringify({"kind":"resume","data":{"step":step,"phase":phase,"retry":reconnects}}))
+	while socket.get_available_packet_count()>0:
+		var msg:Variant=JSON.parse_string(socket.get_packet().get_string_from_utf8())
+		if msg is Dictionary and msg.has("kind") and msg.get("data") is Dictionary:
+			mailbox[msg.kind]=msg.data
+var learned_gait:Dictionary={}
+const PracticeReadback=preload("res://nerva/practice_readback.gd")
+var practice_meter:RefCounted
+var training_plan:Dictionary={}
+var movement_carry:=1.
+var practice_demo:=false
+var demo_ready:=false
+var demo_button:Button
+var drill_scenes:Array=[]
+var drill_rounds:=0
+var drill_scene:=-1
+var drill_stats:Dictionary={}
+var drill_coach_label:Label
+var drill_live_scene:=""
+var drill_start:Vector3
+var drill_ended:=false
+var drill_rest_until:=0
+var look_at_feet:=false
+var drill_jointed_arms:=false
+var drill_open_stride:=false
+var drill_torso_counter:=false
+var drill_mixed:=false
+var drill_box_scene:=false
+var encounter_mode:=""
+var encounter_sample:Dictionary={}
+var encounter_room:=""
+var encounter_first_block:=-1.
+var encounter_block_z:=0.
+var timely_replan:=false
+var frozen_review:=false
+var replan_sent:=-1.
+var replan_received:=-1.
+var revision:Dictionary={}
+var revised_nod:=0.
+var revised_look:=999.
+var revised_pitch_start:=0.
+var feet_demo:=false
+
+func switch_foot_view()->void:
+	for child in get_children():
+		if child is Camera3D:
+			if look_at_feet:
+				child.position=Vector3(-1.35,.36,1.38)
+				child.look_at(Vector3(0.,.15,.42))
+				child.fov=29.
+			else:
+				child.position=Vector3(-2.95,1.30,3.20)
+				child.look_at(Vector3(0.,.85,.52))
+				child.fov=35.
+
+func stage_drill()->void:
+	if drill_scenes.is_empty() or drill_scene==step:return
+	drill_scene=step
+	var scene:Array=drill_scenes[step%drill_scenes.size()]
+	drill_live_scene=str(scene[6]) if scene.size()>6 else ""
+	ledger.seed=int(scene[0])
+	var uses_box:=drill_mixed and scene.size()>3 and bool(scene[3])
+	drill_box_scene=uses_box
+	var mode:=str(scene[7]) if scene.size()>7 else ""
+	var follow:=mode=="follow"
+	if not follow:
+		encounter_mode=mode
+	encounter_room=str(scene[8]) if scene.size()>8 else ""
+	encounter_sample={}
+	replan_sent=-1.
+	replan_received=-1.
+	revision={}
+	revised_nod=0.
+	revised_look=999.
+	encounter_first_block=-1.
+	encounter_block_z=0.
+	ledger.epoch_ms=int(Time.get_unix_time_from_system()*1000.)-int(scene[1])*int(ledger.beat_ms)-(0 if uses_box else 1400)
+	ledger["test_disable_cart_intent"]=not uses_box
+	ledger["cart_pace"]=float(scene[5]) if uses_box and scene.size()>5 else 1.
+	world_beat=-1
+	cart_last_beat=-1
+	processed_cart_beat=-2
+	cart_seen=false
+	cart_motion_seen=false
+	if not follow:avatar.position=drill_start
+	if uses_box:avatar.position.z=float(scene[4])
+	objects[DETAIL_ITEM].z=clampf(float(scene[2]),.90,1.36)
+	approach=Approach.new(self)
+	withdrawal=Approach.new(self)
+	pose_previous.clear()
+	pose_origin.clear()
+	pose_transition_key=""
+	approach.jointed_arms=drill_jointed_arms
+	approach.open_stride=drill_open_stride
+	approach.torso_counter=drill_torso_counter
+	reflex.clear()
+	if view_only:info.text=drill_line()+"\n場面切替・Ghostが次に何をするか観察中"
+
+func drill_line()->String:
+	if drill_scenes.is_empty():return ""
+	if bool(ledger.get("continuous_training",false)):
+		return "連続稽古 ｜ 学習ON ｜ 第%d回\n%s" % [step+1,drill_live_scene]
+	if ledger.has("comparison_label"):
+		var badge:=str(ledger.comparison_label).trim_prefix("Godot ｜ ")
+		return badge+("\n学習ON：停止の減速を人の実演と比較" if badge.contains("手本で稽古") else "\n検証モード：学習データは更新しません")
+	if drill_mixed:
+		var skills:Dictionary=drill_stats.get("skills",{})
+		return "AKARI ｜ 複数場面・学習ON\n接近 %d ｜ 見送り %d ｜ 回避 %d（各%d回）" % [int(skills.get("approach",0)),int(skills.get("cart_watch",0)),int(skills.get("cart_avoid",0)),drill_rounds]
+	var state:=str(drill_stats.get("state",""))
+	var result:="計測待ち"
+	if state=="recorded":result="前の身体動作を計測・保存"
+	elif state!="":result="前の回は学習対象外"
+	return "AKARI ｜ NERVA 連続稽古・学習ON\n歩行を検証 %d／%d ｜ 今までの実測 %d件 ｜ 採用 %d\n%s" % [int(drill_stats.get("walking",0)),drill_rounds,int(drill_stats.get("count",0)),int(drill_stats.get("selected",0)),result]
+var handoff_time:=1.
+# Transition layer is after pose generation and before the result readback.
+# Leg IK and protection remain authoritative; never blend planted feet.
+const TRANSITION_BONES=["leftEye","rightEye","neck","head","spine","chest",
+	"leftShoulder","rightShoulder","leftUpperArm","rightUpperArm",
+	"leftLowerArm","rightLowerArm","leftHand","rightHand"]
+var pose_transition_enabled:=true
+var pose_origin:Dictionary={}
+var pose_previous:Dictionary={}
+var pose_transition_key:=""
+var pose_elapsed:=0.
+var seam_stats:Dictionary={}
+
+func apply_pose_transition(dt:float,key:String)->void:
+	var changed:=key!=pose_transition_key
+	if changed:
+		pose_transition_key=key
+		pose_origin=pose_previous.duplicate()
+		pose_elapsed=0.
+	pose_elapsed+=dt
+	for name in TRANSITION_BONES:
+		if not indices.has(name):continue
+		var idx:int=indices[name]
+		var desired:Quaternion=rig.get_bone_pose_rotation(idx).normalized()
+		var fast:bool=name.ends_with("Eye")
+		var urgent:bool=key.begins_with("protect") or key.begins_with("withdraw")
+		var duration:=.08 if fast else (.09 if urgent else (.18 if name in ["head","neck"] else .24)*handoff_time)
+		var q:=desired
+		if pose_transition_enabled and pose_origin.has(name) and pose_elapsed<duration:
+			var factor:=smoothstep(0.,duration,pose_elapsed)
+			var start:Quaternion=pose_origin[name]
+			q=start.slerp(desired,factor).normalized()
+		if pose_transition_enabled and pose_previous.has(name) and pose_elapsed<=duration+.10 and not urgent:
+			var previous:Quaternion=pose_previous[name]
+			var angular_limit:=deg_to_rad(125. if fast else (100. if name in ["neck","head"] else 80.))*dt
+			var angular_step:=previous.angle_to(q)
+			if angular_step>angular_limit and angular_step>.00001:
+				q=previous.slerp(q,angular_limit/angular_step).normalized()
+		if pose_transition_enabled:rig.set_bone_pose_rotation(idx,q)
+		if pose_previous.has(name) and pose_elapsed<=duration+.035 and dt<=.022:
+			var prev:Quaternion=pose_previous[name]
+			var applied:=prev.angle_to(q)
+			var proposed:=prev.angle_to(desired)
+			var bucket:="eye" if fast else ("neck_head" if name in ["head","neck"] else "chest_arms")
+			var metric:Dictionary=seam_stats.get(bucket,{"samples":0,"raw_deg":0.,"applied_deg":0.})
+			metric.samples+=1
+			metric.raw_deg=maxf(float(metric.raw_deg),rad_to_deg(proposed))
+			metric.applied_deg=maxf(float(metric.applied_deg),rad_to_deg(applied))
+			seam_stats[bucket]=metric
+		pose_previous[name]=q
+
+func last_staged_pose(name:String)->Quaternion:
+	var idx:int=indices[name]
+	return rig.get_bone_pose_rotation(idx)
+func profile_file()->String:
+	return dir.get_base_dir().path_join("motor-profile.json")
+func load_profile()->void:
+	var path:=profile_file()
+	if not FileAccess.file_exists(path):return
+	var record:Variant=JSON.parse_string(FileAccess.get_file_as_string(path))
+	if record is Dictionary:
+		motor.gain=clampf(float(record.get("gain",.84)),.65,1.25)
+		motor.samples=maxi(0,int(record.get("samples",0)))
+		motor.learning=bool(record.get("learning",true))
+		pose_transition_enabled=bool(record.get("pose_transition",true))
+		if approach and record.get("gait") is Dictionary:
+			learned_gait=record.gait
+			approach.speed_scale=clampf(float(learned_gait.get("speed",.38)),.33,.46)
+			approach.stride_limit=clampf(float(learned_gait.get("stride",.19)),.16,.24)
+			approach.step_period=clampf(float(learned_gait.get("period",.48)),.40,.56)
+func save_profile()->void:
+	if frozen_review:return
+	var path:=profile_file()
+	var f:=FileAccess.open(path+".tmp",FileAccess.WRITE)
+	if not f:return
+	var record:={"gain":motor.gain,"samples":motor.samples,"learning":motor.learning,"pose_transition":pose_transition_enabled}
+	if not learned_gait.is_empty():record["gait"]=learned_gait
+	f.store_string(JSON.stringify(record))
+	f.close()
+	DirAccess.rename_absolute(path+".tmp",path)
+
+var step:=0
+var phase:=0
+var timer:=0.
+var objects:Dictionary={}
+var received:Dictionary={}
+var rest_world:=Quaternion.IDENTITY
+var peak_yaw:=0.
+var peak_pitch:=0.
+var first_yaw:=0.
+var first_yaw_done:=false
+var aim_eye:=0.
+var aim_neck:=0.
+var aim_head:=0.
+var aim_torso:=0.
+var body_clock:=0.
+var rest_weight:=0.
+var gesture_peak:=0.
+var trial_count:=5
+var world_layout:=""
+var view_only:=false
+var capture_review:=false
+var captured:=0
+var object_markers:Dictionary={}
+var custom_world:Dictionary={}
+var features:Dictionary={}
+var ledger:Dictionary={}
+var world_beat:int=-1
+var open_room:="workroom"
+var open_layout:=false
+var open_quiet:=false
+var open_approach:=false
+func _ready() -> void:
+	var args:=OS.get_cmdline_user_args()
+	if not args.size() in [3,4,5] or not load_body() or not load_constraints():
+		get_tree().quit(2)
+		return
+	dir=args[0]
+	world_layout=args[1]
+	trial_count=int(args[2])
+	relax_arm("leftUpperArm","leftLowerArm")
+	relax_arm("rightUpperArm","rightLowerArm")
+	for k in indices:
+		neutral[k]=rig.get_bone_pose_rotation(indices[k])
+	apply_constraints()
+	motor=Motor.new(self)
+	practice_meter=PracticeReadback.new(self)
+	voice=SpeechActor.new()
+	add_child(voice)
+	voice.setup(motor,dir)
+	mouth_review=FileAccess.file_exists(dir.path_join("mouth-review"))
+	practice_demo=FileAccess.file_exists(dir.path_join("practice-demo"))
+	feet_demo=FileAccess.file_exists(dir.path_join("feet-demo"))
+	var drill_path:=dir.path_join("practice-scenes.json")
+	if FileAccess.file_exists(drill_path):
+		var drill:Variant=JSON.parse_string(FileAccess.get_file_as_string(drill_path))
+		if drill is Dictionary and drill.get("scenes") is Array:
+			drill_scenes=drill.scenes
+			drill_rounds=int(drill.rounds)
+			drill_jointed_arms=bool(drill.get("jointed_arms",false))
+			drill_open_stride=bool(drill.get("open_stride",false))
+			drill_torso_counter=bool(drill.get("torso_counter",false))
+			drill_mixed=bool(drill.get("mixed",false))
+			timely_replan=bool(drill.get("replan",false))
+			look_at_feet=bool(drill.get("feet_view",false))
+	drill_start=avatar.position
+	if args.size()==5 and args[4]=="embodied":
+		approach=Approach.new(self)
+		withdrawal=Approach.new(self)
+		objects[DETAIL_ITEM]=Vector3(0.,1.10,1.20)
+		objects[CART]=Vector3(-.72,.28,.68)
+	hip_origin_x=p("hips").x
+	load_profile()
+	rest_world=rig.get_bone_global_pose(indices["head"]).basis.get_rotation_quaternion()
+	var left:=Vector3(-.9,1.2,1.3)
+	var right:=Vector3(.8,1.2,1.4)
+	if world_layout=="independent-variation":
+		left.x*=1.22
+		right.z*=1.20
+	objects.merge({"paper":left,"lamp":right})
+	if world_layout=="social" or world_layout.begins_with("living"):
+		objects["visitor"]=Vector3(.22,1.2,1.12)
+	if world_layout.begins_with("living"):
+		objects["unlabeled_card"]=Vector3(.55,1.38,1.4)
+		objects["unlabeled_switch"]=Vector3(-.64,1.26,1.48)
+	if world_layout.begins_with("custom"):
+		if args.size()!=4:
+			get_tree().quit(7)
+			return
+		var raw:Variant=JSON.parse_string(FileAccess.get_file_as_string(args[3]))
+		if not raw is Dictionary or not raw.has("place") or not raw.get("objects") is Array:
+			get_tree().quit(8)
+			return
+		custom_world=raw
+		objects.clear()
+		for item in raw.objects:
+			var pos:Array=item.position
+			objects[str(item.id)]=Vector3(float(pos[0]),float(pos[1]),float(pos[2]))
+			features[str(item.id)]=item
+	open_layout=world_layout.begins_with("living-open")
+	if open_layout:
+		var data:Variant=JSON.parse_string(FileAccess.get_file_as_string(args[3]))
+		if not data is Dictionary or not data.has("epoch_ms") or not data.has("seed"):
+			get_tree().quit(8)
+			return
+		ledger=data
+		frozen_review=bool(ledger.get("frozen_review",false))
+		if frozen_review:motor.learning=false
+		if approach:
+			avatar.position.z=clampf(float(ledger.get("test_spawn_z",0.)),0.,.62)
+			if ledger.has("test_fixture_z"):
+				objects[DETAIL_ITEM].z=clampf(float(ledger.test_fixture_z),.90,1.36)
+			approach.toe_hinge_enabled=not bool(ledger.get("test_disable_toe_hinge",false))
+			approach.landing_blend=not bool(ledger.get("test_legacy_landing",false))
+			approach.jointed_arms=bool(ledger.get("jointed_arms",false))
+			approach.open_stride=bool(ledger.get("open_stride",false))
+			approach.torso_counter=bool(ledger.get("torso_counter",false))
+		objects["passing_fixture"]=Vector3(0.,.14,.26)
+	if world_layout in ["living-visible","living-review","living-open-visible","living-open-review","custom-review"]:
+		view_only=true
+		capture_review=world_layout.ends_with("-review")
+		add_live_view()
+		if approach:
+			for child in get_children():
+				if child is Camera3D:
+					child.position=Vector3(-2.95,1.30,3.20)
+					child.look_at(Vector3(0.,.85,.52))
+					child.fov=35.
+		get_window().title="AKARI ｜ NERVA ローカル稽古場"
+		var key_light:DirectionalLight3D
+		for stage_part in get_children():
+			if stage_part is DirectionalLight3D:
+				key_light=stage_part
+				key_light.shadow_enabled=true
+				key_light.directional_shadow_max_distance=8.0
+				key_light.shadow_blur=1.7
+				break
+		var col:VBoxContainer=info.get_parent()
+		for child in col.get_children():
+			if child!=info and (not child is Button or child.text!="正面／斜め"):
+				child.queue_free()
+		add_button(col,"Ghost 接続 ON／OFF",func():
+			ghost_switch=not ghost_switch
+			if not ghost_switch and socket:socket.close()
+		)
+		if practice_demo:
+			get_window().title="Godot ｜ AKARI つま先の実地試験" if feet_demo else "Godot ｜ AKARIの稽古後・初見の通路"
+			if feet_demo:
+				look_at_feet=true
+				switch_foot_view()
+				add_button(col,"足元／全身",func():
+					look_at_feet=not look_at_feet
+					switch_foot_view())
+			demo_button=Button.new()
+			demo_button.text="実演を始める"
+			demo_button.pressed.connect(func():
+				ledger.epoch_ms=int(Time.get_unix_time_from_system()*1000.)-int(ledger.get("demo_beat",9))*int(ledger.beat_ms)-1500
+				demo_ready=true
+				demo_button.disabled=true
+				info.text="現場を観察中…")
+			col.add_child(demo_button)
+			var close_button:=Button.new()
+			close_button.text="試験を閉じる"
+			close_button.pressed.connect(func():get_tree().quit())
+			col.add_child(close_button)
+		if not drill_scenes.is_empty():
+			get_window().title="Godot ｜ AKARI 歩幅と腕振り・学習ON" if drill_open_stride else ("Godot ｜ AKARI 腕の分節・学習ON" if drill_jointed_arms else "Godot ｜ AKARI 連続稽古・学習ON")
+			switch_foot_view()
+			if drill_torso_counter:get_window().title="Godot ｜ AKARI 骨盤と肩・学習ON"
+			if drill_mixed:get_window().title="Godot ｜ AKARI 複数場面・学習ON"
+			if drill_scenes.any(func(x):return x.size()>7):get_window().title="Godot ｜ AKARI 進路が変わる稽古"
+			if ledger.has("comparison_label"):get_window().title=str(ledger.comparison_label)
+			if bool(ledger.get("continuous_training",false)):
+				get_window().title="Godot ｜ AKARI 連続稽古・学習ON" if not drill_scenes.any(func(x):return x.size()>7) else ("Godot ｜ AKARI 途中で判断する稽古" if timely_replan else "Godot ｜ AKARI 進路が変わる稽古")
+				drill_coach_label=Label.new()
+				drill_coach_label.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+				drill_coach_label.text="ダメ出し（実測ベース）：最初の動きを観察中"
+				drill_coach_label.add_theme_color_override("font_color",Color("#ffdc9e"))
+				col.add_child(drill_coach_label)
+				col.move_child(drill_coach_label,1)
+			var camera_button:=Button.new()
+			camera_button.text="足元／全身"
+			camera_button.pressed.connect(func():
+				look_at_feet=not look_at_feet
+				switch_foot_view())
+			col.add_child(camera_button)
+			var finish_button:=Button.new()
+			finish_button.text="今回の稽古を終了"
+			finish_button.pressed.connect(func():get_tree().quit())
+			col.add_child(finish_button)
+		add_button(col,"NERVA ON／OFF",func(): motor_on=not motor_on)
+		add_button(col,"発話を止める",func():voice.end("interrupted"))
+		if mouth_review:
+			col.get_parent().hide()
+			for child in get_children():
+				if child is Camera3D:
+					var head_pos:=rig.to_global(p("head"))
+					child.position=head_pos+Vector3(0.,0.,.86)
+					child.look_at(head_pos+Vector3(0.,.02,0.))
+					child.fov=32.
+		add_button(col,"仮義体 ON／OFF",func():
+			body_on=not body_on
+			avatar.visible=body_on
+		)
+		add_button(col,"NERVAの学習を固定／再開",func():
+			if frozen_review:return
+			motor.learning=not motor.learning
+			save_profile()
+		)
+		for key in objects:
+			var marker:=MeshInstance3D.new()
+			var ball:=SphereMesh.new()
+			ball.radius=.06
+			ball.height=.12
+			marker.mesh=ball
+			if key==DETAIL_ITEM or key==CART:
+				var face:=BoxMesh.new()
+				face.size=Vector3(.20,.12,.095) if key==DETAIL_ITEM else Vector3(.36,.48,.29)
+				var yellow:=StandardMaterial3D.new()
+				yellow.albedo_color=Color("#ecc06f") if key==DETAIL_ITEM else Color("#839cab")
+				face.material=yellow
+				marker.mesh=face
+			if key=="visitor" and drill_scenes.any(func(x):return x.size()>7):
+				var figure:=CapsuleMesh.new()
+				figure.radius=.15
+				figure.height=1.64
+				var blue:=StandardMaterial3D.new()
+				blue.albedo_color=Color("#769cc8")
+				figure.material=blue
+				marker.mesh=figure
+			marker.position=objects[key]
+			add_child(marker)
+			object_markers[key]=marker
+func write(name:String,payload:Dictionary) -> void:
+	if socket and socket.get_ready_state()==WebSocketPeer.STATE_OPEN:
+		var error:=socket.send_text(JSON.stringify({"kind":name,"data":payload}))
+		if error!=OK:push_warning("Character message %s failed: %s" % [name,error_string(error)])
+func read(name:String) -> Variant:
+	return mailbox.get(name)
+func advance_world() -> void:
+	# Independent time and geometry. Nothing from Ghost's goals or feedback drives this.
+	var milliseconds:=int(Time.get_unix_time_from_system()*1000.0)
+	world_beat=maxi(world_beat,int(maxi(0,milliseconds-int(ledger.epoch_ms))/float(int(ledger.beat_ms))))
+	var base_seed:=int(ledger.seed)
+	var rng:=RandomNumberGenerator.new()
+	rng.seed=base_seed+world_beat*32771
+	var room_index:=int(world_beat/9.0)%3
+	open_room=["workroom","passage","storage"][room_index]
+	open_quiet=rng.randf()<.14
+	open_approach=not open_quiet and rng.randf()<.026
+	var turn:=1.0 if room_index!=1 else -1.0
+	objects["paper"]=Vector3(turn*rng.randf_range(-1.05,-.45),1.16,rng.randf_range(1.2,1.6))
+	objects["lamp"]=Vector3(turn*rng.randf_range(.42,.95),1.2,rng.randf_range(1.22,1.58))
+	objects["visitor"]=Vector3(rng.randf_range(-.75,.75),1.2,rng.randf_range(.92,1.32))
+	for key in objects:
+		if object_markers.has(key):
+			object_markers[key].position=objects[key]
+
+func object_is_visible(key:String,mid_motion:=false)->bool:
+	if open_layout:
+		if not encounter_mode.is_empty():
+			if key=="visitor":return encounter_mode!="solo" and (mid_motion or str(drill_scenes[step%drill_scenes.size()][7])=="follow")
+			if key in ["lamp","paper","passing_fixture"]:return false
+		if open_quiet:return false
+		if key=="passing_fixture":return open_approach
+		var bit:int=absi(hash(str(ledger.seed)+"/"+str(world_beat)+"/"+key))%19
+		return bit>=(10 if key in ["unlabeled_card","unlabeled_switch","visitor"] else 2)
+
+	if world_layout.begins_with("custom"):
+		var props:Dictionary=features[key]
+		var unavailable:Array=props.get("invisible_at",[])
+		for tick in unavailable:
+			if step==int(tick):return false
+		if mid_motion:
+			for tick in props.get("occluded_during",[]):
+				if step==int(tick):return false
+		return true
+	# World events depend only on the room clock. No action is specified.
+	if world_layout.begins_with("living"):
+		var slot:=step%10
+		if slot==8 or slot==9:return false
+		if key=="visitor":return slot==0 or slot==1 or slot==5 or slot==7
+		if key=="unlabeled_card":return slot==2 or slot==3
+		if key=="unlabeled_switch":return slot==5 or slot==6
+		if key=="lamp":return not (slot==4 or (slot==3 and mid_motion))
+		return true
+	# A fixture moves between observer and the lamp, independently of Ghost's choice.
+	return not (key=="lamp" and world_layout=="occluder" and (step==2 or (step==1 and mid_motion)))
+# A visitor's motion follows only world time; a matching sightline determines what is witnessed.
+func encounter_now(t:float)->Dictionary:
+	if encounter_mode.is_empty() or encounter_mode=="solo":return {}
+	var following:=str(drill_scenes[step%drill_scenes.size()][7])=="follow"
+	var early:=not encounter_mode.contains("late")
+	var v:Array=drill_scenes[step%drill_scenes.size()]
+	var variant:float=float(v[9]) if v.size()>9 else 0.
+	var delay:float=(.43 if early else .72)+variant
+	var fraction:=1.0 if following else smoothstep(delay,delay+.56-variant*.35,t)
+	var side:=1.0 if early else -1.0
+	var crosses:=encounter_mode.begins_with("cross")
+	var x:=side*lerpf(1.10,.04 if crosses else .49,fraction)
+	var z:float=(.96 if early else 1.03)+variant*.17
+	var person:=Vector3(x,1.22,z)
+	objects["visitor"]=person
+	if object_markers.has("visitor"):
+		object_markers["visitor"].position=Vector3(x,.83,z)
+		object_markers["visitor"].visible=following or t>=delay
+	var ahead:=z-avatar.position.z
+	var blocked:=absf(x)<.26 and ahead>.08
+	return {"visible":following or t>=delay,"actor_key":"visitor","effect":"shared_space_interrupted" if blocked else "shared_space_remained_clear","offset_m":absf(x),"ahead_m":ahead,"stage_t":t,"motion_fraction":fraction}
+
+func visitor_motion(key:String,time_in_view:float) -> Dictionary:
+	if not encounter_mode.is_empty():
+		if not encounter_sample.get("visible",false) or key=="visitor" or not objects.has(key):return {}
+		var sample:=encounter_sample.duplicate()
+		var head:=rig.to_global(p("head"))
+		var ray:Vector3=objects[key]-head
+		var relative:Vector3=objects["visitor"]-head
+		var t:=relative.dot(ray)/maxf(.001,ray.length_squared())
+		var offset:float=(relative-ray*t).length()
+		sample["effect"]="shared_space_interrupted" if t>.04 and t<.98 and offset<.21 else "shared_space_remained_clear"
+		return sample
+	if not open_layout or key=="" or key=="visitor" or not objects.has(key) or not object_is_visible("visitor",true):
+		return {}
+	var clock_rng:=RandomNumberGenerator.new()
+	clock_rng.seed=int(ledger.seed)+world_beat*89209
+	var start:Vector3=objects["visitor"]
+	var moved:Vector3=start+Vector3(clock_rng.randf_range(-.86,.86),0.,0.)*smoothstep(.05,.30,time_in_view)
+	if object_markers.has("visitor"):
+		object_markers["visitor"].position=moved
+	var ray:Vector3=objects[key]
+	var t:float=moved.dot(ray)/ray.length_squared()
+	var distance:float=(moved-ray*t).length()
+	var crossed:bool=t>.05 and t<.94 and distance<.18
+	return {"visible":true,"actor_key":"visitor","effect":"shared_space_interrupted" if crossed else "shared_space_remained_clear","offset_m":distance}
+func tick_cart()->bool:
+	if not approach or not open_layout:return false
+	var real_ms:=Time.get_unix_time_from_system()*1000.
+	var millisper:=float(ledger.beat_ms)
+	var local_tick:=maxf(0.,real_ms-float(ledger.epoch_ms))
+	var cart_beat:=int(local_tick/millisper)
+	var progress:=fposmod(local_tick,millisper)/1000.
+	# A trolley traverses the room according to the independent WORLD clock,
+	# including when Ghost is disconnected or chooses to stay still.
+	var present:=(int(ledger.seed)+cart_beat)%4==3 and progress>=0. and progress<3.2
+	var pace:=clampf(float(ledger.get("cart_pace",1.)),.78,1.24)
+	var x:=lerpf(-.72,.72,clampf((progress-.65)*pace/1.65,0.,1.))
+	cart_seen=present
+	cart_visible_beat=cart_beat
+	if cart_last_beat!=cart_beat:
+		cart_last_beat=cart_beat
+		cart_held_x=-.72
+		cart_reacted=false
+		cart_motion_seen=false
+	var threatened:=""
+	var nearest_x:=INF
+	var proposal:=maxf(cart_held_x,x)
+	if present and not cart_reacted and body_on:
+		for side in ["left","right"]:
+			var shoe:Rect2=shoe_floor(side)
+			if shoe.position.y<.925 and shoe.end.y>.635 and shoe.position.x<proposal+.18+.09 and shoe.end.x>cart_held_x-.18:
+				if shoe.position.x<nearest_x:
+					nearest_x=shoe.position.x
+					threatened=side
+		if threatened!="" and not approach.moving and not withdrawal.moving and motor_on:
+			start_cart_clearance(threatened,"protective_reflex")
+
+	if present and body_on:
+		# Sweep the rendered cart's footprint against the measured shoe bounds.
+		# Hold at its near edge while a foot occupies that path; never tunnel through.
+		for side in ["left","right"]:
+			var shoe:Rect2=shoe_floor(side)
+			if shoe.position.y<.925 and shoe.end.y>.635 and shoe.position.x<proposal+.18 and shoe.end.x>cart_held_x-.18:
+				proposal=minf(proposal,maxf(cart_held_x,shoe.position.x-.187))
+	if present and proposal>cart_held_x+.00001:cart_motion_seen=true
+	cart_held_x=proposal
+	if present and not reflex.is_empty() and int(reflex.beat)==cart_beat:
+		var box:=Rect2(Vector2(cart_held_x-.18,.635),Vector2(.36,.29))
+		var overlap:=box.intersects(shoe_floor("left")) or box.intersects(shoe_floor("right"))
+		reflex["contact"]=bool(reflex.contact) or overlap
+		if proposal<x-.005:reflex["cart_yielded"]=true
+	objects[CART]=Vector3(cart_held_x,.28,.78)
+	if object_markers.has(CART):
+		object_markers[CART].visible=present
+		object_markers[CART].position=objects[CART]
+	return present and absf(cart_held_x)<.42
+
+func start_cart_clearance(side:String, source:String)->void:
+	cart_reacted=true
+	var start:Vector3=withdrawal.body_position()
+	reflex={"kind":"withdraw_foot_before_contact","source":source,"foot":side,"before_z":start.z,
+		"foot_before_z":rig.to_global(p(side+"Foot")).z,"contact":false,"settled":false,"beat":cart_visible_beat}
+	withdrawal.begin_travel(avatar.position.z-.38,true,side)
+
+func cart_perception()->Dictionary:
+	var needs_clearance:=false
+	var still_ahead:=false
+	for side in ["left","right"]:
+		var shoe:=shoe_floor(side)
+		if shoe.position.y<.925 and shoe.end.y>.635:
+			needs_clearance=true
+			if shoe.end.x>cart_held_x-.18:still_ahead=true
+	return {"id":CART,"kind":"moving_box","visibility":"visible","distance":rig.to_global(p("head")).distance_to(objects[CART]),
+		"brightness":.58,"observed_lateral_speed_m_s":1.44/1.65*clampf(float(ledger.get("cart_pace",1.)),.78,1.24),"foot_in_path":needs_clearance,"heading_toward_feet":still_ahead,"meaning_unknown":false}
+
+func new_cart_notice()->bool:
+	return approach!=null and cart_seen and cart_motion_seen and processed_cart_beat!=cart_visible_beat and not bool(ledger.get("test_disable_cart_intent",false))
+
+func shoe_floor(side:String)->Rect2:
+	var joint:=rig.to_global(p(side+"Foot"))
+	var toe:=rig.to_global(p(side+"Toes"))
+	var low:=Vector2(minf(joint.x,toe.x)-.062,minf(joint.z,toe.z)-.079)
+	var high:=Vector2(maxf(joint.x,toe.x)+.062,maxf(joint.z,toe.z)+.043)
+	return Rect2(low,high-low)
+
+func advance_withdrawal(dt:float)->void:
+	if not withdrawal or not withdrawal.moving:return
+	withdrawal.update(dt,motor_on and body_on,true)
+	if not withdrawal.moving:
+		motor.apply(0.,{},0.,0.,false)
+		reflex["after_z"]=withdrawal.body_position().z
+		reflex["foot_after_z"]=rig.to_global(p(str(reflex.foot)+"Foot")).z
+		reflex["settled"]=withdrawal.driver.stationary()
+		reflex["footfalls"]=withdrawal.last.get("step_count",0)
+		reflex["hands"]=withdrawal.last.get("fingers",{})
+		reflex["support_error_m"]=withdrawal.max_contact
+		var f:=FileAccess.open(dir.path_join("foot-reflex.json"),FileAccess.WRITE)
+		if f:
+			f.store_string(JSON.stringify(reflex))
+			f.close()
+	if view_only:
+		var v:="NERVA：判断に従って足を引く" if reflex.get("source")=="ghost_choice" else "NERVA：反射で足を引く"
+		if not info.text.contains(v):info.text+="\n"+v
+
+
+func aisle_clear(mid_motion:bool)->bool:
+	if not encounter_mode.is_empty():
+		return encounter_sample.get("effect","")!="shared_space_interrupted"
+	if tick_cart() or withdrawal!=null and withdrawal.moving:return false
+	if not open_layout or not object_is_visible("visitor"):return true
+	var traveler:Dictionary=visitor_motion(DETAIL_ITEM,.40 if mid_motion else .0)
+	return traveler.get("effect","")!="shared_space_interrupted"
+
+func _process(raw_dt:float) -> void:
+	var dt:=minf(raw_dt,.05)
+	poll_socket()
+	if link_down or not motor_on or not body_on:voice.end("disconnected" if link_down else "body_off")
+	if approach:tick_cart()
+	if link_down or phase!=2:
+		var settling:=1.-exp(-dt*3.5)
+		if link_down or not motor_on or not body_on:
+			convergence_yaw=lerpf(convergence_yaw,0.,settling)
+			convergence_pitch=lerpf(convergence_pitch,0.,settling)
+			aim_eye=lerpf(aim_eye,0.,settling)
+			aim_neck=lerpf(aim_neck,0.,settling)
+			aim_head=lerpf(aim_head,0.,settling)
+		motor.apply(dt,received,convergence_yaw,convergence_pitch,not link_down and motor_on and body_on)
+		rotate_from_neutral("leftEye",0.,aim_eye*.24,0.)
+		rotate_from_neutral("rightEye",0.,aim_eye*.24,0.)
+		rotate_from_neutral("neck",-.15*convergence_pitch,aim_neck*.10,0.)
+		rotate_from_neutral("head",.27*rest_weight-.33*convergence_pitch,aim_head*.28,0.)
+		apply_constraints()
+	if phase!=2 or link_down:advance_withdrawal(dt)
+	if phase!=2 or link_down:
+		var fallback_key:="offline" if link_down or not motor_on or not body_on else "hold:"+str(received.get("id",""))
+		if withdrawal and withdrawal.moving:fallback_key="withdraw:"+str(received.get("id",""))
+		apply_pose_transition(dt,fallback_key)
+		apply_constraints()
+	if link_down:
+		if approach and approach.moving:approach.update(dt,false,false)
+		if view_only and Time.get_ticks_msec()>=heartbeat_next:
+			heartbeat_next=Time.get_ticks_msec()+250
+			var path:=dir.path_join("character-waiting.json")
+			var out:=FileAccess.open(path+".tmp",FileAccess.WRITE)
+			if out:
+				var pose:=rig.get_bone_pose_rotation(indices["chest"])
+				out.store_string(JSON.stringify({"engine_pid":OS.get_process_id(),"clock":motor.clock,"chest_rotation":[pose.x,pose.y,pose.z,pose.w],"foot_m":motor.foot_error}))
+				out.close()
+				DirAccess.rename_absolute(path+".tmp",path)
+		if view_only:info.text="AKARI ｜ NERVA\nGhost未接続：呼吸・瞬き・待機は継続"
+		return
+	timer+=dt
+	if drill_ended:return
+
+	if phase==0:
+		var remaining:=drill_rest_until-Time.get_ticks_msec()
+		if remaining>0:
+			if view_only:info.text=drill_line()+"\n\nGhostが休息中（残り約 %d 秒）\n歩行の学習は止めています。" % int(ceil(remaining/1000.))
+			timer=0.
+			return
+		stage_drill()
+		if practice_demo and (not demo_ready or step>0):
+			if step==0:
+				info.text="つま先の実地試験（別の試験データ）\n「実演を始める」で、その場で動きます。" if feet_demo else "AKARI ｜ NERVA\n学習後の身体・初見の通路\n「実演を始める」で、この場で試験します。"
+			return
+		if timer<(.10 if new_cart_notice() else (0.50 if capture_review else (1.4 if view_only else .2))):
+			return
+		if open_layout:
+			advance_world()
+			if approach:tick_cart()
+		# A box scene is ready when the box actually moves. Neither the
+		# arrival time nor the action to take comes from the learner.
+		if drill_box_scene and not new_cart_notice() and timer<1.26:return
+		if not encounter_mode.is_empty():encounter_sample=encounter_now(0.)
+		var percepts:Array=[]
+		for k in objects:
+			if k==CART:continue
+			var shown:=object_is_visible(str(k))
+			if view_only:
+				object_markers[k].visible=shown
+			if shown:
+				var p0:Vector3=objects[k]
+				var config:Dictionary=features.get(k,{})
+				var form:Variant=config.get("visible_form",null)
+				if open_layout:
+					form={"paper":"paper_surface","lamp":"lamphousing","unlabeled_card":"signal_panel","unlabeled_switch":"elbow_switch"}.get(str(k))
+				percepts.append({"id":k,"visibility":"visible","distance":(p0-(approach.body_position() if approach else Vector3.ZERO)).length() if k==DETAIL_ITEM else p0.length(),
+					"brightness":config.get("brightness",.97 if k==DETAIL_ITEM else (.8 if k=="lamp" else .50)),
+					"kind":config.get("kind","person" if k=="visitor" else "item"),
+					"visible_form":form,
+					"observed_approach_m_s":.58 if open_approach and k=="passing_fixture" else 0.,
+					"identity":config.get("identity","visit-avatar-A" if k=="visitor" else null),
+					"meaning_unknown":bool(config.get("meaning_unknown",str(k).begins_with("unlabeled_")))})
+				if k==DETAIL_ITEM:
+					percepts[-1]["detail"]="legible" if approach.detail_at(p0) else "distant"
+					percepts[-1]["route_observed"]="clear" if aisle_clear(false) else "blocked"
+		var place:="rehearsal-room" if (world_layout=="social" or world_layout.begins_with("living")) else "workroom"
+		if world_layout=="goal-annex":place="annex"
+		if world_layout.begins_with("custom"):place=str(custom_world.place)
+		if open_layout:place=open_room
+		if not encounter_room.is_empty():place=encounter_room
+		if new_cart_notice():
+			var noticed:=cart_perception()
+			percepts.append(noticed)
+			cart_notice_ms=Time.get_ticks_msec()
+		var payload:Dictionary={"step":step,"place":place,"visible":percepts,"cue":null}
+		if open_layout:payload["world_beat"]=world_beat
+		write("seen",payload)
+		phase=1
+		timer=0.
+		return
+	if phase==1:
+		var command:Variant=read("intent")
+		if command is Dictionary and int(command.step)==step:
+			received=command
+			training_plan=received.get("motor_practice",{})
+			var options:Dictionary=training_plan.get("settings",{})
+			handoff_time=clampf(float(options.get("transition",1.)),1.,1.32)
+			movement_carry=clampf(float(options.get("carry",1.)),.75,1.)
+			practice_meter.begin(int(training_plan.get("recipe",-1)))
+			if approach:
+				var gait:Array=options.get("gait",[learned_gait.get("speed",.38),learned_gait.get("stride",.19),learned_gait.get("period",.48)])
+				if gait.size()==3:
+					approach.speed_scale=clampf(float(gait[0]),.33,.46)
+					approach.stride_limit=clampf(float(gait[1]),.16,.24)
+					if not encounter_mode.is_empty():approach.stride_limit=minf(approach.stride_limit,clampf(float(options.get("encounter_stride",.24)),.16,.24))
+					approach.step_period=clampf(float(gait[2]),.40,.56)
+					approach.body_carry=movement_carry
+					approach.brake_curve=clampf(float(options.get("brake_curve",.69)),.20,.85)
+			speech_frames=[]
+			voice.begin(received.get("speech_media",{}))
+			if not motor_on or not body_on:voice.end("body_off")
+			if received.intent in ["cart_avoid","cart_watch"]:
+				processed_cart_beat=cart_visible_beat
+				cart_follow_trace=[]
+				cart_follow_next=0.
+				cart_start_z=withdrawal.body_position().z
+				cart_decision_ms=Time.get_ticks_msec()
+				if received.intent=="cart_avoid" and motor_on and body_on and not withdrawal.moving and not cart_reacted and cart_seen:
+					var near:="left" if shoe_floor("left").position.x<shoe_floor("right").position.x else "right"
+					start_cart_clearance(near,"ghost_choice")
+			if approach and not withdrawal.moving and received.intent=="approach" and received.object==DETAIL_ITEM:
+				approach.begin(objects[DETAIL_ITEM],motor_on and body_on)
+				approach_trace=[]
+				approach_t=0.
+			if view_only:
+				var code:=str(received.get("intent",""))
+				var object:=str(received.get("object",""))
+				var name:="機材ラベル" if object==DETAIL_ITEM else ("移動する箱" if object==CART else object)
+				var label:=str(ACTION_NAMES.get(code,code))+(" ／ "+name if name!="" else "")
+				info.text="AKARI ｜ NERVA
+実演 "+str(step+1)+"
+意図 "+label+"
+
+"+str(received.get("stage_status",""))
+			if view_only:
+				info.text+="\nGhost %s ｜ NERVA %s ｜ 仮義体 %s" % [flag(not link_down),flag(motor_on),flag(body_on)]
+			if view_only and last_body_result!="":info.text+="\n前のテイク → "+last_body_result
+			if view_only and not drill_scenes.is_empty():
+				info.text=drill_line()+"\n\n"+info.text+"\n今の身体設定 "+str(training_plan.get("recipe","対象外"))
+			phase=2
+			motor.begin()
+			peak_yaw=0.
+			peak_pitch=0.
+			first_yaw=0.
+			first_yaw_done=false
+			gesture_peak=0.
+			captured=0
+			timer=0.
+		elif timer>12:
+			socket.close()
+		return
+	if phase==2:
+		var target:=str(received.get("object",""))
+		if voice.active() and (received.intent=="protective_hold" or withdrawal and withdrawal.moving and reflex.get("source")=="protective_reflex"):
+			voice.end("protective_reflex")
+		var cut:Variant=read("speech_stop")
+		if cut is Dictionary and cut.get("id")==received.id and int(cut.get("step",-1))==step:
+			voice.end("interrupted")
+			mailbox.erase("speech_stop")
+		voice.tick(raw_dt)
+		var approaching:bool=approach!=null and received.intent=="approach" and target==DETAIL_ITEM
+		var tracking:bool=target==CART and received.intent in ["cart_avoid","cart_watch"]
+		if not encounter_mode.is_empty():
+			encounter_sample=encounter_now(timer)
+			if approaching and encounter_sample.get("effect","")=="shared_space_interrupted" and encounter_first_block<0.:
+				encounter_first_block=timer
+				encounter_block_z=approach.body_position().z
+		if timely_replan and replan_sent<0. and encounter_sample.get("visible",false) and received.intent not in ["sleep","drowsy","protective_hold"]:
+			var addressed:=encounter_mode.contains("address")
+			var occupied:bool=encounter_sample.get("effect","")=="shared_space_interrupted"
+			# Ambient movement must reach a readable position first; an address is observed as it happens.
+			if (addressed and not encounter_mode.contains("cross")) or occupied or float(encounter_sample.get("motion_fraction",0.))>.94:
+				replan_sent=timer
+				write("stage_event",{"step":step,"id":received.id,"path":"occupied" if occupied else "clear",
+					"addressed":addressed,"observed_s":timer})
+				if view_only:info.text+="\n観測→Ghost："+("人から声がかかった" if addressed else ("進路に人が入った" if occupied else "人は脇を通る"))
+		var revision_packet:Variant=read("stage_revision")
+		if replan_sent>=0. and revision.is_empty() and revision_packet is Dictionary and int(revision_packet.step)==step and revision_packet.id==received.id:
+			revision=revision_packet
+			replan_received=timer
+			revised_pitch_start=(rig.get_bone_pose_rotation(indices["head"])*neutral["head"].inverse()).get_euler().x
+			if view_only:
+				info.text+="\nGhost→NERVA："+str({"respond":"相手に応じる","yield":"譲って待つ","keep_goal":"いまの目的を続ける","continue":"そのまま"}.get(revision.action,revision.action))
+		var action:String=str(revision.get("action",""))
+		var look_target:="visitor" if action=="respond" else target
+		var witness:Dictionary={} if tracking else visitor_motion(target,timer)
+		if view_only and approaching and encounter_first_block>=0. and not info.text.contains("進路変化："):
+			info.text+="\n進路変化：人が通路に入った → NERVAが接地して停止"
+		var path_visible:bool=objects.has(target) and object_is_visible(target,timer>.28) and witness.get("effect")!="shared_space_interrupted"
+		var available:bool=cart_seen if tracking else (encounter_sample.get("visible",false) if look_target=="visitor" and action=="respond" else path_visible)
+		var requested:=0.
+		if available:
+			var v:Vector3=objects[look_target]-(rig.to_global(p("head")) if tracking else avatar.position)
+			requested=atan2(v.x,v.z)
+		var pitch:=0.
+		if available:
+			var v:Vector3=objects[look_target]-rig.to_global(p("head"))
+			pitch=atan2(v.y,Vector2(v.x,v.z).length())
+		if not motor_on or not body_on:
+			requested=0.
+			pitch=0.
+		convergence_yaw=requested
+		convergence_pitch=pitch
+		motor.apply(dt,received,requested*.45 if tracking else requested,pitch,motor_on and body_on)
+		body_clock+=dt
+		if approaching and not withdrawal.moving:
+			var before_shift:float=avatar.position.z
+			approach.update(dt,motor_on and body_on,path_visible and not new_cart_notice() and aisle_clear(true) and action not in ["yield","respond"])
+			if before_shift!=avatar.position.z:
+				motor.apply(0.,received,requested,pitch,motor_on and body_on)
+			if timer>=approach_t:
+				approach_t+=.05
+				var pose:Vector3=rig.to_global(p("hips"))
+				var left:Vector3=rig.to_global(p("leftFoot"))
+				var right:Vector3=rig.to_global(p("rightFoot"))
+				var toes:Dictionary={}
+				for side in ["left","right"]:
+					var toe_name:String=side+"Toes"
+					if indices.has(toe_name):
+						var current:Quaternion=rig.get_bone_pose_rotation(indices[toe_name])
+						var joint:Vector3=rig.to_global(p(toe_name))
+						toes[side]={"bend_deg":rad_to_deg(current.angle_to(neutral[toe_name])),"z":joint.z,"y":joint.y}
+				var arm_readback:Dictionary={}
+				if bool(ledger.get("measure_arms",false)):
+					for side in ["left","right"]:
+						var upper_vec:Vector3=p(side+"LowerArm")-p(side+"UpperArm")
+						var lower_vec:Vector3=p(side+"Hand")-p(side+"LowerArm")
+						var q:Quaternion=rig.get_bone_pose_rotation(indices[side+"LowerArm"])
+						arm_readback[side]={"bend":rad_to_deg(upper_vec.angle_to(lower_vec)),
+							"upper":rad_to_deg(atan2(upper_vec.z,-upper_vec.y)),
+							"relative":rad_to_deg(q.angle_to(neutral[side+"LowerArm"]))}
+				var body_cross:Dictionary={}
+				if bool(ledger.get("measure_arms",false)):
+					var pelvis_line:=p("leftUpperLeg")-p("rightUpperLeg")
+					var shoulder_line:=p("leftUpperArm")-p("rightUpperArm")
+					body_cross={"pelvis_mm":1000.*pelvis_line.z,"shoulder_mm":1000.*shoulder_line.z,
+						"left_foot_ahead_mm":1000.*(left.z-right.z)}
+				approach_trace.append({"t":timer,"hip_z":pose.z,"left_foot_z":left.z,"right_foot_z":right.z,
+					"left_foot_y":left.y,"right_foot_y":right.y,"footfalls":approach.last.get("step_count",0),"landing_span_m":approach.last.get("landing_span_m",0.),"toes":toes,"arms":arm_readback,"body_cross":body_cross})
+
+
+		var quality:float=clampf(float(received.get("expression_energy",1.0)),.70,1.20) if motor_on and body_on else 0.
+		if not motor_on:requested=0.
+		# Targets persist across observation packets. Eye leads neck/head, and chest follows.
+		# The Character holds the achieved pose if Ghost continues the same purpose.
+		var gaze_options:Array=training_plan.get("settings",{}).get("gaze",[16.,11.,13.,.50]) if tracking else [16.,11.,13.,.50]
+		var head_turn:=clampf(float(gaze_options[3]),.50,.63)
+		aim_eye=lerpf(aim_eye,requested,1.-exp(-clampf(float(gaze_options[0]),16.,21.)*dt))
+		aim_neck=lerpf(aim_neck,aim_eye,1.-exp(-clampf(float(gaze_options[1]),11.,14.)*dt))
+		aim_head=lerpf(aim_head,aim_eye,1.-exp(-clampf(float(gaze_options[2]),13.,18.)*dt))
+		aim_torso=lerpf(aim_torso,aim_neck,1.-exp(-6.0*dt))
+		gaze_pitch=lerpf(gaze_pitch,pitch,1.-exp(-12.*dt))
+		var eye_pitch:=-.23*gaze_pitch if tracking else 0.
+		rotate_from_neutral("leftEye",eye_pitch,aim_eye*(.20 if tracking else .24),0)
+		rotate_from_neutral("rightEye",eye_pitch,aim_eye*(.20 if tracking else .24),0)
+		rotate_from_neutral("neck",-.23*gaze_pitch if tracking else -.15*pitch*quality,aim_neck*(.24 if tracking else .10),0)
+		var rest_target:=0.
+		if received.intent=="sleep":
+			rest_target=1.
+		elif received.intent=="drowsy":
+			rest_target=.48
+		rest_weight=lerpf(rest_weight,rest_target,1.-exp(-2.7*dt))
+		var hold:bool=received.intent=="protective_hold"
+		var nod:=.065*smoothstep(.08,.36,timer) if hold else .27*rest_weight
+		if (str(received.intent)=="acknowledge" or action=="respond") and available:
+			var response_clock:=timer-replan_received if action=="respond" else timer
+			nod=.18*quality*smoothstep(.12,.30,response_clock)*(1.-smoothstep(.38,.65,response_clock))
+		# A live expression request accompanies the original fact payload.
+		var kinds:Array=received.get("speech",[])
+		var gesture:=str(kinds[0].get("gesture","")) if not kinds.is_empty() else ""
+		var envelope:=smoothstep(0.08,0.32,timer)*(1.-smoothstep(0.38,0.64,timer))
+		var gesture_tilt:=0.
+		if gesture=="consider":
+			gesture_tilt=.087*envelope
+		elif gesture=="open":
+			gesture_tilt=-.106*envelope
+		elif gesture=="acknowledge":
+			gesture_tilt=.048*envelope
+		rotate_from_neutral("head",nod-(.46*gaze_pitch if tracking else .33*pitch*quality),aim_head*(head_turn if tracking else .28),gesture_tilt)
+		var without_style:Quaternion=rig.get_bone_pose_rotation(indices["head"])
+		if gesture_tilt!=0.:
+			rotate_from_neutral("head",nod-.33*pitch*quality,aim_head*.28,0.)
+			without_style=rig.get_bone_pose_rotation(indices["head"])
+			rotate_from_neutral("head",nod-.33*pitch*quality,aim_head*.28,gesture_tilt)
+			gesture_peak=maxf(gesture_peak,without_style.angle_to(rig.get_bone_pose_rotation(indices["head"])))
+		advance_withdrawal(dt)
+		var transfer_key:="target:"+str(received.id)+":"+str(available)
+		if hold:transfer_key="protect:"+str(received.id)
+		if withdrawal and withdrawal.moving:transfer_key="withdraw:"+str(received.id)
+		elif approaching and approach.moving:transfer_key="gait:"+str(received.id)+":"+str(available)
+		apply_pose_transition(dt,transfer_key)
+		apply_constraints()
+		practice_meter.observe(dt)
+		var head_now:=rig.get_bone_global_pose(indices["head"]).basis.get_rotation_quaternion()
+		var actual_vec:Vector3=(head_now*rest_world.inverse())*Vector3.FORWARD
+		peak_pitch=maxf(peak_pitch,absf(asin(clampf(actual_vec.y,-1.,1.))))
+		var yaw:=Vector3.FORWARD.signed_angle_to(Vector3(actual_vec.x,0,actual_vec.z).normalized(),Vector3.UP)
+		if not first_yaw_done and timer>.08:
+			first_yaw_done=true
+			first_yaw=yaw
+		if absf(yaw)>absf(peak_yaw):
+			peak_yaw=yaw
+		if tracking and available and timer>=cart_follow_next:
+			cart_follow_next+=.10
+			var eye_bone:int=indices["leftEye"]
+			var eye_pose:=rig.get_bone_pose_rotation(eye_bone)
+			var eye_tilt:float=eye_pose.angle_to(neutral["leftEye"])
+			cart_follow_trace.append({"t":timer,"box_x":cart_held_x,"target_yaw":requested,"head_yaw":yaw,"eye_rotation_rad":eye_tilt,
+				"target_pitch":pitch,"head_pitch":asin(clampf(actual_vec.y,-1.,1.)),"body_z":withdrawal.body_position().z})
+		if capture_review and (not mouth_review or voice.result.has("duration")) and captured<(int(ceil(float(voice.result.get("duration",0.))*25.))+4 if voice.result.has("duration") else (155 if tracking or approaching or not reflex.is_empty() else 24)) and timer>(float(captured)+.5)/25.:
+			var fname:="visual-%03d-%d.png" % [step,captured]
+			captured+=1
+			if mouth_review:speech_frames.append({"t":voice.cursor,"name":fname})
+			RenderingServer.frame_post_draw.connect(func():
+				get_viewport().get_texture().get_image().save_png(dir.path_join(fname)),CONNECT_ONE_SHOT)
+		var track_done:bool=tracking and (not cart_seen or timer>=3.5)
+		if action=="respond" and motor_on and body_on:
+			var actual_pitch:float=(rig.get_bone_pose_rotation(indices["head"])*neutral["head"].inverse()).get_euler().x
+			revised_nod=maxf(revised_nod,absf(actual_pitch-revised_pitch_start))
+		if action=="respond" and timer-replan_received>.30 and motor_on and body_on:
+			revised_look=minf(revised_look,absf(yaw-requested))
+		var regular_done:bool=not tracking and (timer>=.96 or new_cart_notice() and received.get("speech",[]).is_empty() and timer>=.35)
+		if timely_replan and not encounter_mode.is_empty() and received.intent not in ["sleep","drowsy","protective_hold"]:
+			if replan_sent<0.:regular_done=regular_done and timer>=1.7
+			elif revision.is_empty():regular_done=regular_done and timer>=replan_sent+1.15
+			else:regular_done=regular_done and timer>=replan_received+.70
+		if (track_done or regular_done) and not voice.active() and (not approaching or not approach.moving) and (not withdrawal or not withdrawal.moving):
+			var status:="idle"
+			if target!="":
+				status="occluded" if not available else ("observed" if absf(yaw-requested)<.18 else "not_aligned")
+			if str(received.intent)=="acknowledge" and status=="observed":
+				status="acknowledged" if peak_pitch>.08 else "not_aligned"
+			var fact_receipts:Array=[]
+			var spoken_lines:Array=[]
+			for packet in received.get("speech",[]):
+				var payload:=str(packet.canonical_facts)
+				var parsed:Variant=JSON.parse_string(payload)
+				if parsed is Array:
+					for fact in parsed:
+						spoken_lines.append(str(fact.statement))
+					fact_receipts.append({"request_id":packet.id,"observed_sha256":payload.sha256_text(),"tone":packet.tone,"gesture":packet.get("gesture",""),"gesture_peak_rad":gesture_peak})
+			if view_only and not spoken_lines.is_empty():
+				info.text+="\n\n"+("\n".join(spoken_lines))
+			if (not motor_on or not body_on) and target!="":status="not_aligned"
+			var locomotion:Dictionary={}
+			if approaching:
+				locomotion=approach.finish(objects[DETAIL_ITEM])
+				status=str(locomotion.result)
+				locomotion["trace"]=approach_trace.duplicate(true)
+				if encounter_first_block>=0.:
+					locomotion["encounter_stop"]={"signal_s":encounter_first_block,
+						"stop_s":maxf(0.,float(locomotion.travel_time_s)-encounter_first_block),
+						"extra_m":float(locomotion.body_xyz[2])-encounter_block_z}
+			var gaze:Dictionary={}
+			if tracking:
+				var aligns:=0
+				var settled_samples:=0
+				var range_min:=INF
+				var range_max:=-INF
+				for sample in cart_follow_trace:
+					range_min=minf(range_min,float(sample.head_yaw))
+					range_max=maxf(range_max,float(sample.head_yaw))
+					if float(sample.t)>.35:
+						settled_samples+=1
+						if absf(float(sample.target_yaw)-float(sample.head_yaw))<.39:aligns+=1
+				var follows:=settled_samples>=5 and aligns>=int(ceil(settled_samples*.55)) and range_max-range_min>.36
+				var shift:float=withdrawal.body_position().z-cart_start_z
+				var source:=str(reflex.get("source","")) if int(reflex.get("beat",-1))==processed_cart_beat else ""
+				if not motor_on or not body_on:status="body_unavailable"
+				elif not follows:status="cart_not_tracked"
+				elif source=="protective_reflex":status="cart_reflex"
+				elif received.intent=="cart_avoid" and source=="ghost_choice" and shift<-.25 and not bool(reflex.get("contact",true)):status="cart_avoided"
+				elif received.intent=="cart_watch" and absf(shift)<.025:status="cart_watched"
+				else:status="cart_not_tracked"
+				gaze={"notice_ms":cart_notice_ms,"decision_ms":cart_decision_ms,"samples":cart_follow_trace.duplicate(true),
+					"body_shift_m":shift,"movement_source":source,"tracking_completed":follows}
+				if view_only:info.text+="\n\n身体→Ghost："+str(RESULT_NAMES.get(status,status))
+			var physical:Dictionary=motor.finish(requested,status)
+			if approaching:
+				physical["foot_max_m"]=locomotion.support_error_m
+			last_body_result=str(RESULT_NAMES.get(status,status))
+			if view_only and approaching:
+				info.text+="\n\n身体→Ghost：%s ｜ 前進 %.2f m" % [last_body_result,locomotion.distance_advanced_m]
+			if view_only:info.text+="\n\n接地の最大ずれ %.1f mm｜学習 %s（更新 %d）" % [1000.*physical.foot_max_m,flag(motor.learning),motor.samples]
+			if practice_demo:
+				var observed:Dictionary=practice_meter.snapshot()
+				if feet_demo:
+					var left_max:=0.
+					var right_max:=0.
+					for frame in approach_trace:
+						left_max=maxf(left_max,float(frame.toes.get("left",{}).get("bend_deg",0.)))
+						right_max=maxf(right_max,float(frame.toes.get("right",{}).get("bend_deg",0.)))
+					info.text+="\n\nつま先の実測：左 %.1f° 右 %.1f°" % [left_max,right_max]
+				else:
+					info.text+="\n\n稽古後の身体設定 %d ｜ 初見では学習を固定" % int(observed.get("recipe",-1))
+				if approaching:info.text+="\n移動 %.2f 秒 ｜ 接地誤差 %.1f mm" % [locomotion.travel_time_s,1000.*locomotion.support_error_m]
+			save_profile()
+			if capture_review and mouth_review and voice.result.has("duration"):
+				var final_frame:="voice-%03d-closed.png" % step
+				speech_frames.append({"t":voice.cursor,"name":final_frame})
+				RenderingServer.frame_post_draw.connect(func():
+					get_viewport().get_texture().get_image().save_png(dir.path_join(final_frame)),CONNECT_ONE_SHOT)
+			var seen_revision:Dictionary={} if revision.is_empty() else {"action":action,"observed_s":replan_sent,"applied_s":replan_received,"nod_rad":revised_nod,"look_error_rad":revised_look}
+			write("finish",{"revision_readback":seen_revision,"motor":physical,"locomotion":locomotion,"reflex":reflex.duplicate(true),"cart_gaze":gaze,"step":step,"id":received.id,"object":target,"world_status":status,
+				"head_yaw":yaw,"first_yaw":first_yaw,"peak_yaw":peak_yaw,"peak_pitch":peak_pitch,"requested_yaw":requested,
+				"practice_readback":practice_meter.snapshot(),"pose_seam":seam_stats.duplicate(true),"pose_transition_enabled":pose_transition_enabled,
+				"fact_receipts":fact_receipts,"speech_playback":voice.result.duplicate(true),"speech_frames":speech_frames.duplicate(true),"witnessed_movement":witness,"hold_observed":hold and peak_pitch>.04,"constraints_ok":min_sleeve_alignment()>.99})
+			seam_stats.clear()
+			phase=3
+			timer=0.
+		return
+	if phase==3:
+		var ack:Variant=read("ack")
+		if ack is Dictionary and int(ack.step)==step:
+			drill_stats=ack.get("practice",{})
+			if drill_coach_label and ack.has("coaching"):
+				var c:Dictionary=ack.coaching
+				drill_coach_label.text="前の回 #%d ｜ %s\nGhost：%s → 身体：%s\n%s\nダメ出し（実測）：%s" % [step+1,c.scene,c.intent,c.body,c.learning,c.note]
+			drill_rest_until=Time.get_ticks_msec()+int(drill_stats.get("rest_ms",0))
+			step+=1
+			if bool(ack.get("exercise_finished",false)) or trial_count>0 and step>=trial_count:
+				if view_only and not drill_scenes.is_empty():
+					drill_ended=true
+					info.text="連続稽古終了 ｜ 歩行 %d／%d\n実測を%d件保存 ｜ 採用設定 %d" % [int(drill_stats.get("walking",0)),drill_rounds,int(drill_stats.get("count",0)),int(drill_stats.get("selected",0))]
+					if drill_mixed:info.text=drill_line()+"\n連続稽古終了"
+					get_tree().create_timer(2.8).timeout.connect(func():get_tree().quit())
+				else:get_tree().quit()
+			else:
+				phase=0
+				timer=0.
+			return
+		if timer>12:
+			socket.close()

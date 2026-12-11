@@ -1,0 +1,9 @@
+.venv/
+.godot/
+__pycache__/
+local-runs/
+assets/*.vrm
+*.sqlite3
+*.sqlite3-*
+*.log
+nerva/手本/CMU/*.amc
