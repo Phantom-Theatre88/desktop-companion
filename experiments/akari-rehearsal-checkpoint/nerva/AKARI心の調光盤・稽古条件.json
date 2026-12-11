@@ -1,0 +1,44 @@
+{
+  "opening": "rested",
+  "by_scene": {
+    "heart-call-ready": {
+      "preceding": "直前の仕込みが無事終わり、時間に余裕がある",
+      "heart": {
+        "sleepiness": 0.18,
+        "attention": 0.57,
+        "comfort": 0.61
+      }
+    },
+    "heart-unfamiliar": {
+      "preceding": "初めて入った部屋。似た札の意味が分からない",
+      "heart": {
+        "curiosity": 0.74,
+        "comfort": 0.42
+      }
+    },
+    "heart-call-tired": {
+      "body_condition": "続けて作業して疲れ気味",
+      "preceding": "直前まで立って機材の確認をしていた",
+      "heart": {
+        "sleepiness": 0.24,
+        "attention": 0.39
+      }
+    },
+    "heart-quiet": {
+      "preceding": "次の作業を待つ静かな小道具置場",
+      "stimuli": {
+        "smell": {
+          "quality": "木材のように感じる",
+          "presence": true,
+          "strength": 0.24
+        }
+      }
+    },
+    "heart-urgent": {
+      "preceding": "次のキュー直前で自分の確認が終わっていない"
+    },
+    "heart-revoked": {
+      "preceding": "最初は札が合っていたが、途中で状況が変わる"
+    }
+  }
+}

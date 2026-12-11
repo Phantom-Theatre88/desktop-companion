@@ -8,6 +8,9 @@ var voice:Node
 var mouth_review:=false
 var speech_frames:Array=[]
 const Approach=preload("res://nerva/approach_motor.gd")
+const HeartHUD=preload("res://nerva/heart_hud.gd")
+var heart_hud:Control
+var heart_gate:=false
 const DETAIL_ITEM:="fixture_label"
 const CART:="crossing_cart"
 var approach:RefCounted
@@ -490,6 +493,15 @@ func _ready() -> void:
 		view_only=true
 		capture_review=world_layout.ends_with("-review")
 		add_live_view()
+		if not mouth_review and FileAccess.file_exists(dir.path_join("heart-hud")):
+			heart_gate=FileAccess.file_exists(dir.path_join("heart-gate"))
+			heart_hud=HeartHUD.new()
+			var hud_layer:=CanvasLayer.new()
+			hud_layer.layer=3
+			add_child(hud_layer)
+			hud_layer.add_child(heart_hud)
+			info.custom_minimum_size.x=280
+			info.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 		if drill_scenes.any(func(x):return x.size()>7 and str(x[7]).begins_with("unfamiliar-")):
 			unfamiliar_prop=MeshInstance3D.new()
 			var volume:=BoxMesh.new()
@@ -576,6 +588,7 @@ func _ready() -> void:
 				drill_coach_label.add_theme_color_override("font_color",Color("#ffdc9e"))
 				col.add_child(drill_coach_label)
 				col.move_child(drill_coach_label,1)
+			if heart_hud:get_window().title="Godot ｜ AKARI 心の調光盤・稽古場"
 			var camera_button:=Button.new()
 			camera_button.text="足元／全身"
 			camera_button.pressed.connect(func():
@@ -886,6 +899,8 @@ func aisle_clear(mid_motion:bool)->bool:
 func _process(raw_dt:float) -> void:
 	var dt:=minf(raw_dt,.05)
 	poll_socket()
+	if heart_hud:
+		heart_hud.update_panel(read("heart_hud"),not link_down)
 	if link_down or not motor_on or not body_on:voice.end("disconnected" if link_down else "body_off")
 	if approach:tick_cart()
 	if link_down or phase!=2:
@@ -1049,7 +1064,7 @@ func _process(raw_dt:float) -> void:
 			gesture_peak=0.
 			captured=0
 			timer=0.
-		elif timer>12:
+		elif timer>12 and not heart_hud: # Python owns the deadline for a Heart-enabled take.
 			socket.close()
 		return
 	if phase==2:

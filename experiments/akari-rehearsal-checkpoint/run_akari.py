@@ -25,7 +25,7 @@ def restore_runtime(out):
     actor.memory.close()
     previous.dump(out/"motor-profile.json",current["nerva_body_profile"])
 
-async def run(path,headless,check):
+async def run(path,headless,check,varied):
     with TemporaryDirectory(prefix="akari-public-seed-") as tmp:
         seed=Path(tmp)/"actor"
         restore_runtime(seed)
@@ -34,14 +34,15 @@ async def run(path,headless,check):
                 print("Ghost tendencies:",db.execute("SELECT SUM(count) FROM trends WHERE kind LIKE 'closed_route:%'").fetchone()[0])
                 print("NERVA feedback samples:",db.execute("SELECT COUNT(*) FROM course_spacing_v1").fetchone()[0])
             return
-        settings=json.loads((ROOT/"nerva"/"AKARI稽古・条件設定.json").read_text())
-        await main(path,headless,127,False,settings,source=seed)
+        settings=json.loads((ROOT/"nerva"/("AKARI心の調光盤・稽古条件.json" if varied else "AKARI稽古・条件設定.json")).read_text())
+        await main(path,headless,127,False,settings,varied=varied,source=seed)
 
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--headless",action="store_true")
     p.add_argument("--check-state",action="store_true")
+    p.add_argument("--varied",action="store_true")
     p.add_argument("--output",type=Path)
     a=p.parse_args()
     path=(a.output or ROOT/"local-runs"/datetime.now().strftime("akari-%Y%m%d-%H%M%S-%f")).resolve()
-    asyncio.run(run(path,a.headless,a.check_state))
+    asyncio.run(run(path,a.headless,a.check_state,a.varied))

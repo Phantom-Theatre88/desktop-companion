@@ -38,7 +38,7 @@ def ask_when_needed(ghost,brain,seen,stamp):
             label=thing['id']
             return brain.ask(subject,f'稽古場の観測で {label} が見えた。今ある観察だけで意味が分かるか。根拠と不明点を分けて教えて。')
     return None
-async def living(folder,*,cycles=0,visible=False,control=None,accelerated=False,capture=False,continuous=False,world_base=None,embodied=False,mouth_review=False,speech_cut_after=None,practice_mode="off",practice_demo=False,practice_scenes=None,practice_progress=None,practice_feet_view=False,practice_target=None,practice_jointed_arms=False,practice_open_stride=False,practice_torso_counter=False,practice_mixed=False,practice_class=MotorPractice,practice_live=False,practice_replan=False,assessment=False,review_hold_s=0,brain_thought=None,coupled=False,rehearsal_inputs=None):
+async def living(folder,*,cycles=0,visible=False,control=None,accelerated=False,capture=False,continuous=False,world_base=None,embodied=False,mouth_review=False,speech_cut_after=None,practice_mode="off",practice_demo=False,practice_scenes=None,practice_progress=None,practice_feet_view=False,practice_target=None,practice_jointed_arms=False,practice_open_stride=False,practice_torso_counter=False,practice_mixed=False,practice_class=MotorPractice,practice_live=False,practice_replan=False,assessment=False,review_hold_s=0,brain_thought=None,coupled=False,rehearsal_inputs=None,heart_gate=False):
     folder.mkdir(mode=0o700,parents=True,exist_ok=True)
     mutex=(folder/'session.lock').open('a')
     try:fcntl.flock(mutex,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -48,6 +48,8 @@ async def living(folder,*,cycles=0,visible=False,control=None,accelerated=False,
     ipc=folder/('stage' if interactive else 'world-'+run)
     ipc.mkdir(mode=0o700,exist_ok=interactive)
     if mouth_review:(ipc/'mouth-review').touch()
+    if rehearsal_inputs is not None:(ipc/'heart-hud').touch()
+    if heart_gate:(ipc/'heart-gate').touch()
     if practice_demo:
         (ipc/'practice-demo').touch()
         if practice_feet_view:(ipc/'feet-demo').touch()
@@ -107,6 +109,14 @@ async def living(folder,*,cycles=0,visible=False,control=None,accelerated=False,
     step=0; recent={}; wait_task=None; visitors_present=set()
     rehearsal=RehearsalInput(rehearsal_inputs) if rehearsal_inputs is not None else None
     if rehearsal and (not embodied or brain_thought is None): raise ValueError('The rehearsal needs both Brain and embodied Ghost')
+    heart_seq=0
+    async def show_heart(kind, extra=None):
+        nonlocal heart_seq
+        if not rehearsal:return
+        from rehearsal_conditions import snapshot
+        heart_seq+=1
+        await transport.send('heart_hud',{'step':step,'seq':heart_seq,'kind':kind,
+            'levels':snapshot(g),'extra':extra or {}})
     walking=0
     skill_totals={k:0 for k in ("approach","cart_watch","cart_avoid")}
     next_seen_deadline=600. if practice_demo else 120.
@@ -121,6 +131,16 @@ async def living(folder,*,cycles=0,visible=False,control=None,accelerated=False,
             initial_brain=None
             if rehearsal:
                 seen=rehearsal.begin(g,seen,stamp,uid)
+                context=seen["rehearsal_input"]
+                await show_heart('conditions', {"scene":seen['place'],
+                    "condition":context['body_condition'] or context['preceding'].get('condition') or "",
+                    "senses":[k for k,v in context['senses'].items() if v["status"]=="observed"]})
+                if heart_gate and step==0:
+                    print("Godot表示確認待ち｜この間は稽古を始めない",flush=True)
+                    while not (ipc/'heart-viewed').exists():
+                        if app.returncode is not None or (folder/STOP).exists():return {"run":run,"steps":0}
+                        await asyncio.sleep(.10)
+                    print("Godot表示を確認｜条件を変える連続稽古を開始",flush=True)
                 # Brain and Ghost receive the same observed scene and Heart snapshot.
                 # Brain returns an assessment, never an action or a Heart write.
                 initial_brain=await asyncio.to_thread(brain_thought.review,seen,{'kind':'scene_entry'}, {})
@@ -131,6 +151,7 @@ async def living(folder,*,cycles=0,visible=False,control=None,accelerated=False,
             if rehearsal:
                 from rehearsal_conditions import snapshot
                 reply['heart_after_senses']=snapshot(g)
+                await show_heart('choice',{'action':reply['intent']})
             scorer=cart_practice if practice_mixed and reply["intent"] in ("cart_watch","cart_avoid") else practice
             plan=scorer.propose(seen,reply)
             if plan:
@@ -177,6 +198,8 @@ async def living(folder,*,cycles=0,visible=False,control=None,accelerated=False,
                     if multi:last=event['seq']
                     if rehearsal:
                         event=rehearsal.during(g,seen,event,wall())
+                        await show_heart('observed',{'senses':[k for k,v in event['rehearsal_input']['senses'].items()
+                                                               if v['status']=="observed"]})
                     assessment_record=None
                     if brain_thought:
                         try:
@@ -187,6 +210,7 @@ async def living(folder,*,cycles=0,visible=False,control=None,accelerated=False,
                             print(f"Brain {step+1:02d}｜判断を取得できず：{type(failure).__name__}",flush=True)
                     choice_event=dict(event,brain_assessment=assessment_record) if assessment_record else event
                     decision=g.revise_in_scene(seen,choice_event,reply,stamp)
+                    await show_heart('choice',{'action':decision['action']})
                     interrupt={'observation':event,'decision':decision,'brain_assessment':assessment_record}
                     payload={**decision,"brain_label":assessment_record.get("priority","") if assessment_record else ""}
                     if multi:
@@ -276,11 +300,11 @@ async def living(folder,*,cycles=0,visible=False,control=None,accelerated=False,
                     if not later:continue
                     new_event,_=later
                     # Intermediate observations keep timing honest; only consider those after the applied command.
-                    after=[z["observed"] for z in marks if mark["t_s"]<=z["observed"]["observed_s"]<=new_event["observation"]["observed_s"]]
-                    if not after:continue
-                    final=after[-1]["body"]
+                    later_poses=[z["observed"] for z in marks if mark["t_s"]<=z["observed"]["observed_s"]<=new_event["observation"]["observed_s"]]
+                    if not later_poses:continue
+                    final=later_poses[-1]["body"]
                     advance=final["z_m"]-mark["z_m"]
-                    ok=(action=="yield" and obs["path"]=="occupied" and any(z["body"]["stance"]=="settled" for z in after)
+                    ok=(action=="yield" and obs["path"]=="occupied" and any(z["body"]["stance"]=="settled" for z in later_poses)
                         or action=="keep_goal" and obs["path"]=="clear" and advance>.035)
                     if not ok:continue
                     g.record(SemanticEvent(uid+"-closed-"+str(obs["seq"]),"closed_route:"+action,stamp),
@@ -292,6 +316,7 @@ async def living(folder,*,cycles=0,visible=False,control=None,accelerated=False,
             sensory_result=rehearsal.finish(body) if rehearsal else None
             if rehearsal:
                 rehearsal.return_tactile(g, sensory_result, body)
+                await show_heart('result',{'body':body['world_status']})
             if not assessment:g.checkpoint(at_ms=stamp)
             data={'rehearsal_result':sensory_result,'initial_brain':initial_brain if rehearsal else None,'run':run,'step':step,'seen':seen,'intent':reply,'body':body,
                   'character_reconnects':transport.resume_count,'brain_connected':brain.connected,'brain_query':requested,'brain_answers':answers,'movement_practice':practice_result,
@@ -304,6 +329,8 @@ async def living(folder,*,cycles=0,visible=False,control=None,accelerated=False,
             feedback=practice_progress(data) if practice_progress else None
             ack={'step':step}
             if practice_live and isinstance(feedback,dict):ack['coaching']=feedback
+            if rehearsal and cycles and step+1>=cycles:
+                await show_heart('finished',{'body':body['world_status']})
             if practice_scenes:
                 done=practice_result.get('state')=='recorded' and practice_result.get('safe')
                 walking+=int(bool(done))

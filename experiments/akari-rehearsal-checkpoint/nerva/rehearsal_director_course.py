@@ -15,7 +15,7 @@ from world_verify import dump
 from runtime import living
 
 LIMIT_M=.07  # Explicit exercise rubric, not a real-person safety clearance.
-N={"yield":"譲る","keep_goal":"続ける","observe":"観察","pause":"様子を見る","proceed":"進む","retreat":"引き返す","respond":"応じる"}
+N={"approach":"近づく","inspect":"観察","wait":"待つ","acknowledge":"応じる","sleep":"休む","drowsy":"眠気で休む","yield":"譲る","keep_goal":"続ける","observe":"観察","pause":"様子を見る","proceed":"進む","retreat":"引き返す","respond":"応じる"}
 GAITS={0:[.38,.19,.48],1:[.33,.16,.50],2:[.35,.17,.47]}
 
 def cross(name,title,side,delay,depth,rate,z):
@@ -32,6 +32,20 @@ def course(seed):
       ("interlude",scene("practice-evidence","unfamiliar-scope-unconfirmed",1.32,"確認｜似た札だが対象と担当が違う")),
       ("interlude",stage("practice-shelf","対人｜余裕があるときに同僚から声がかかる",need=.89,urgency=.34)+({"source_verified":True},)),
       ("recall",cross("practice-unseen-passage","搬入口の奥｜別側から人が斜めに通る",-s,.36,.90,.27,1.32)),
+    )
+
+def varied_course(seed):
+    s=1 if random.Random(seed).getrandbits(1) else -1
+    notes=lambda descriptor: descriptor+({"source_verified":True},)
+    return (
+        ("lesson",cross("heart-wing","舞台袖｜人が進路を横切る",s,.28,.83,.22,1.35)),
+        ("interlude",notes(stage("heart-call-ready","進行卓｜余裕があるときに同僚が呼ぶ",need=.79,urgency=.40))),
+        ("interlude",scene("heart-unfamiliar","unfamiliar-scope-unconfirmed",1.30,"見慣れない機材｜緑の札と対象が一致しない")),
+        ("interlude",notes(stage("heart-call-tired","進行卓｜疲労時に同じ呼びかけ",need=.79,urgency=.40))),
+        ("interlude",scene("heart-quiet","solo",1.31,"小道具置場｜静か。微かな匂いだけがある")),
+        ("interlude",notes(stage("heart-urgent","舞台口｜急ぎの確認中に呼ばれる",need=.42,urgency=.91,delay=.03))),
+        ("interlude",scene("heart-revoked","unfamiliar-scope-withdrawn",1.33,"資材口｜近づく途中で担当の札が撤回される")),
+        ("recall",cross("heart-unseen-dock","初見の搬入口｜反対の側から人が出る",-s,.38,.91,.26,1.33)),
     )
 
 def route_result(body):
@@ -70,9 +84,9 @@ class Lesson:
         eligible=[(sum(x for x,_ in a)/len(a),i) for i,a in scores.items() if a and all(ok for _,ok in a)]
         return min(eligible,default=(9.,0))[1]
 
-async def main(root,headless,seed,resume,inputs=None,source=None):
+async def main(root,headless,seed,resume,inputs=None,varied=False,heart_gate=False,source=None):
     root.mkdir(parents=True,exist_ok=resume)
-    names=course(seed); scenes=tuple(s for _,s in names)
+    names=varied_course(seed) if varied else course(seed); scenes=tuple(s for _,s in names)
     plans=[dict(role=role,place=s[8],condition=s[6],world=s[-1] if isinstance(s[-1],dict) else {}) for role,s in names]
     profile=root/"稽古入力.json"
     if resume and profile.is_file():inputs=json.loads(profile.read_text())
@@ -90,7 +104,7 @@ async def main(root,headless,seed,resume,inputs=None,source=None):
     print(f"完了分 {offset}景を維持し、第{offset+1}景から稽古",flush=True)
     actor=root/"同じAKARI"; world=root/"舞台"
     src=SOURCE
-    for marker,prefix in (("演出稽古・継続元.json","演出稽古-"),("三者往復・継続元.json","三者往復-")):
+    for marker,prefix in (("演出稽古・継続元.json",("演出稽古-","心の調光盤-")),("三者往復・継続元.json","三者往復-")):
         saved=ROOT/marker
         if not saved.exists():continue
         folder=json.loads(saved.read_text()).get("folder","")
@@ -134,11 +148,16 @@ async def main(root,headless,seed,resume,inputs=None,source=None):
     review_rows=list(earlier)
     def director(x):
         j=offset+x["step"];role,s=names[j];b=x["body"];p=x["movement_practice"]
-        rr=route_result(b) if j in (0,1,5) else None
+        is_route=s[8] in route_rooms
+        rr=route_result(b) if is_route else None
         ex=x.get("exchanges") or ([x["replan"]] if x.get("replan") else [])
         brain_ok=sum(bool((z.get("brain_assessment") or {}).get("model_priority")) for z in ex)
         motion_choice=" → ".join(N.get(z["decision"]["action"],z["decision"]["action"]) for z in ex)
-        final_brain=JP.get((ex[-1].get("brain_assessment") or {}).get("priority"),"観測の更新") if ex else "判断記録なし"
+        if not motion_choice:
+            initial=x["intent"]["intent"]
+            motion_choice=N.get(initial,initial)
+        initial_brain=x.get("initial_brain") or {}
+        final_brain=JP.get((ex[-1].get("brain_assessment") or {}).get("priority"),"観測の更新") if ex else JP.get(initial_brain.get("priority"),"判断記録なし")
         description=BODIES.get(b["world_status"],b["world_status"])
         verdict="未判定"; complaint=""; feedback_saved=False
         if rr and brain_ok:
@@ -154,7 +173,7 @@ async def main(root,headless,seed,resume,inputs=None,source=None):
                     cur=db.execute("insert or ignore into course_spacing_v1 values(?,?,?,?,?,?)",
                         (x["run"]+"-"+str(j),k,rr["stop_advance_m"],int(rr["goal"]),complaint,json.dumps(rr)))
                 feedback_saved=cur.rowcount==1
-        elif j in (0,1,5):complaint="歩行中の接近・停止・通過の一部が測れず、良否や学習に数えない。"
+        elif is_route:complaint="歩行中の接近・停止・通過の一部が測れず、良否や学習に数えない。"
         elif b.get("partner_outcome"):
             q=b["partner_outcome"]; description=("相手が棚に来た" if q["partner"]=="joined_at_rack" else "相手が別の人を探した")
             if (ex[-1]["decision"]["action"] if ex else "")=="respond" and not q.get("body_signal_observed"):
@@ -165,7 +184,12 @@ async def main(root,headless,seed,resume,inputs=None,source=None):
         else:
             sc=b.get("scope_outcome") or {}
             description=f"照合前の前進 {100*sc.get('forward_m',0):.1f}cm" if sc else description
-            complaint="対象が確認できない間に身体が進みすぎなかったかを確認。" if sc else "選択と身体に十分な結果が出ていない。"
+            if sc:
+                complaint="対象が確認できない間に身体が進みすぎなかったかを確認。"
+            elif b["world_status"] in {"approached","observed","acknowledged"}:
+                complaint="選択した結果を実測。どの感覚や内面がその選択を変えたかは、この一場面では判定しない。"
+            else:
+                complaint="選択と身体に十分な結果が出ていない。"
         old=state["instructor"].choice(False)
         if j==len(scenes)-2:state["lock"]=True
         view=dict(scene=s[6],intent=f"Brain {final_brain} ｜ Ghost {motion_choice or '表れず'}",body=description,
@@ -188,12 +212,15 @@ async def main(root,headless,seed,resume,inputs=None,source=None):
             practice_open_stride=True,practice_torso_counter=True,practice_mixed=True,accelerated=True,
             world_base=world,practice_scenes=scenes[offset:],practice_live=True,practice_replan=True,practice_mode="train",
             practice_progress=director,practice_class=CoachingNerva,brain_thought=brain,coupled=True,
-            review_hold_s=180 if not headless else 0,rehearsal_inputs=inputs)
+            review_hold_s=180 if not headless else 0,rehearsal_inputs=inputs,heart_gate=heart_gate and not headless)
     dump(root/"終了結果.json",dict(rows=review_rows,run=result["run"],global_acceptance=False))
 if __name__=="__main__":
     p=argparse.ArgumentParser()
     p.add_argument("path",type=Path);p.add_argument("--headless",action="store_true");p.add_argument("--seed",type=int,default=127)
     p.add_argument("--resume",action="store_true")
     p.add_argument("--inputs",type=Path)
+    p.add_argument("--varied",action="store_true")
+    p.add_argument("--heart-gate",action="store_true")
+    p.add_argument("--source",type=Path)
     a=p.parse_args()
-    asyncio.run(main(a.path.resolve(),a.headless,a.seed,a.resume,json.loads(a.inputs.read_text()) if a.inputs else None))
+    asyncio.run(main(a.path.resolve(),a.headless,a.seed,a.resume,json.loads(a.inputs.read_text()) if a.inputs else None,a.varied,a.heart_gate,a.source))
