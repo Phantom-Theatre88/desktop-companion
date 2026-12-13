@@ -417,7 +417,13 @@ var os_free:=false
 var free_motor:RefCounted
 var free_scene:=-1
 var free_next_scene:=0
-var free_scene_start:=0
+var free_scene_ms:=0
+var free_visitor_home:=Vector3.ZERO
+var free_visitor_visible:=false
+var free_visitor_velocity:=Vector3.ZERO
+var free_lit:=false
+var free_signal_material:StandardMaterial3D
+var free_signal_light:OmniLight3D
 var free_pause_until:=0
 var free_wall:MeshInstance3D
 var free_bounds:=Rect2()
@@ -431,7 +437,7 @@ func free_clearance(start:Vector3, between:Vector3, extent:float)->float:
 		var at:=start+between*d
 		var xz:=Vector2(at.x,at.z)
 		var person:Vector3=objects["visitor"]
-		var near_person:=xz.distance_to(Vector2(person.x,person.z))<.47
+		var near_person:=free_visitor_visible and xz.distance_to(Vector2(person.x,person.z))<.47
 		if near_person or free_bounds.grow(radius).has_point(xz) or absf(at.x)>1.45 or at.z<-.18 or at.z>2.9:
 			return maxf(0.,d-.022)
 	return extent
@@ -440,7 +446,7 @@ func free_layout()->void:
 	var n:=free_next_scene
 	if n==free_scene:return
 	free_scene=n
-	free_scene_start=step
+	free_scene_ms=Time.get_ticks_msec()
 	avatar.position=Vector3.ZERO
 	avatar.rotation.y=0.
 	var variant:=n%3
@@ -452,10 +458,39 @@ func free_layout()->void:
 	(free_wall.mesh as BoxMesh).size=Vector3(width,1.02,.33)
 	objects["障害物"]=Vector3(offset,.55,depth+.16)
 	objects[DETAIL_ITEM]=Vector3([0.,-.55,.62,.82,-.81][(n+int(n/3.))%5],1.18,1.95)
-	objects["visitor"]=Vector3([.10,-.48,.63,-.93,.94][(n+int(n/4.))%5],1.15,[2.27,2.52,1.83][variant])
+	free_visitor_home=Vector3([.10,-.48,.63,-.93,.94][(n+int(n/4.))%5],1.15,[2.27,2.52,1.83][variant])
 	for key in [DETAIL_ITEM,"visitor","障害物"]:
 		if object_markers.has(key):object_markers[key].position=objects[key]
 	open_room=["作業室","搬入口","通路"][variant]
+	tick_free_environment()
+
+func tick_free_environment() -> void:
+	if free_scene<0:return
+	# These are changes in the room on its own clock, not rewards for waiting
+	# or signals about what AKARI should do.
+	var age:=float(Time.get_ticks_msec()-free_scene_ms)/1000.
+	var variant:=free_scene%3
+	var side:=1. if free_scene%2==0 else -1.
+	var enter_at:float=[2.5,5.0,3.5][variant]
+	var enter_time:float=[4.5,3.6,4.2][variant]
+	var leave_at:float=[12.0,15.0,9.0][variant]
+	var outside:=Vector3(side*1.72,1.15,free_visitor_home.z)
+	var exit:=Vector3(-side*1.72,1.15,free_visitor_home.z)
+	var u:=clampf((age-enter_at)/enter_time,0.,1.)
+	var v:=clampf((age-leave_at)/4.5,0.,1.)
+	free_visitor_visible=age>=enter_at and age<leave_at+4.5
+	objects["visitor"]=outside.lerp(free_visitor_home,u) if v<=0. else free_visitor_home.lerp(exit,v)
+	free_visitor_velocity=(free_visitor_home-outside)/enter_time if u>0. and u<1. else (
+		(exit-free_visitor_home)/4.5 if v>0. and v<1. else Vector3.ZERO)
+	if object_markers.has("visitor"):
+		object_markers["visitor"].visible=free_visitor_visible
+		object_markers["visitor"].position=objects["visitor"]+Vector3(0.,-.32,0.)
+	var light_at:float=[6.,2.,11.][variant]
+	free_lit=age>=light_at and age<light_at+7.
+	if free_signal_material:
+		free_signal_material.emission_enabled=free_lit
+		free_signal_material.albedo_color=Color("#f8cf6b") if free_lit else Color("#796242")
+	if free_signal_light:free_signal_light.visible=free_lit
 
 func update_free_critique() -> void:
 	if not os_free or not is_instance_valid(free_critique):return
@@ -775,7 +810,16 @@ func _ready() -> void:
 				yellow.albedo_color=Color("#ecc06f") if key==DETAIL_ITEM else Color("#839cab")
 				face.material=yellow
 				marker.mesh=face
-			if key=="visitor" and drill_scenes.any(func(x):return x.size()>7):
+				if os_free and key==DETAIL_ITEM:
+					free_signal_material=yellow
+					yellow.emission=Color("#ffd467")
+					free_signal_light=OmniLight3D.new()
+					free_signal_light.light_color=Color("#ffd467")
+					free_signal_light.light_energy=.58
+					free_signal_light.omni_range=.70
+					free_signal_light.position=Vector3(0.,-.08,-.12)
+					marker.add_child(free_signal_light)
+			if key=="visitor" and (os_free or drill_scenes.any(func(x):return x.size()>7)):
 				var figure:=CapsuleMesh.new()
 				figure.radius=.15
 				figure.height=1.64
@@ -837,7 +881,7 @@ func advance_world() -> void:
 			object_markers[key].position=objects[key]
 
 func object_is_visible(key:String,mid_motion:=false)->bool:
-	if os_free:return key in [DETAIL_ITEM,"visitor","障害物"]
+	if os_free:return free_visitor_visible if key=="visitor" else key in [DETAIL_ITEM,"障害物"]
 	if autonomous_layout:
 		return key in ["paper","lamp",DETAIL_ITEM]
 	if not unfamiliar_mode.is_empty():
@@ -925,7 +969,7 @@ func encounter_now(t:float)->Dictionary:
 	return {"visible":following or t>=delay,"actor_key":"visitor","effect":"shared_space_interrupted" if blocked else "shared_space_remained_clear","offset_m":absf(x),"ahead_m":ahead,"stage_t":t,"motion_fraction":fraction}
 
 func visitor_motion(key:String,time_in_view:float) -> Dictionary:
-	if not unfamiliar_mode.is_empty():return {}
+	if os_free or not unfamiliar_mode.is_empty():return {}
 	if not encounter_mode.is_empty():
 		if not encounter_sample.get("visible",false) or key=="visitor" or not objects.has(key):return {}
 		var sample:=encounter_sample.duplicate()
@@ -1064,6 +1108,7 @@ func aisle_clear(mid_motion:bool)->bool:
 func _process(raw_dt:float) -> void:
 	var dt:=minf(raw_dt,.05)
 	poll_socket()
+	if os_free:tick_free_environment()
 	update_free_critique()
 	if heart_hud:
 		heart_hud.update_panel(read("heart_hud"),not link_down)
@@ -1157,8 +1202,13 @@ func _process(raw_dt:float) -> void:
 					percepts[-1]["detail"]="legible" if range_horizontal<=.68 else "distant"
 					# There is open floor to move on; no route or waypoint is supplied.
 					percepts[-1]["route_observed"]="clear" if range_horizontal>.68 else "unverified"
-					if k=="visitor" and step-free_scene_start==0 and free_scene%3!=2:
-						percepts[-1]["public_call"]="AKARI、こっちに来られる？"
+					if k=="visitor":
+						var toward:Vector3=Vector3(relative.x,0.,relative.z).normalized()
+						percepts[-1]["observed_approach_m_s"]=snappedf(-free_visitor_velocity.dot(toward),.01)
+						percepts[-1]["observed_lateral_speed_m_s"]=snappedf(free_visitor_velocity.x,.01)
+					elif k==DETAIL_ITEM:
+						percepts[-1]["brightness"]=.96 if free_lit else .34
+						percepts[-1]["visible_form"]="fixture_indicator_lit" if free_lit else "fixture_indicator_dark"
 				elif k==DETAIL_ITEM:
 					percepts[-1]["detail"]="legible" if approach.detail_at(p0) else "distant"
 					percepts[-1]["route_observed"]="clear" if aisle_clear(false) else "blocked"

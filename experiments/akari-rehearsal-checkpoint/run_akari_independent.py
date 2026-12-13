@@ -147,7 +147,7 @@ async def decide(ghost, brain, seen, previous, uid):
     context = {'kind': 'autonomous_observation', 'path': observed_route(seen),
                'autonomous_observation': {
                    'place': seen['place'],
-                   'visible': [{k:o[k] for k in ('id','kind','distance','visible_form','meaning_unknown','route_observed','relative_m','public_call') if k in o}
+                   'visible': [{k:o[k] for k in ('id','kind','distance','visible_form','meaning_unknown','route_observed','relative_m','public_call','brightness','observed_approach_m_s','observed_lateral_speed_m_s') if k in o}
                                for o in seen['visible']][:12],
                    'heart': {k:round(getattr(ghost.runtime,k), 3)
                              for k in ('mood','curiosity','attention','sleepiness','comfort')},
@@ -277,6 +277,8 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                     heart_seq=0
                     last_free=None
                     free_cadence=FreeCadence()
+                    last_environment=None
+                    environment_text=''
                     async def take_critique():
                         if not free_practice or last_free is None:return
                         packet=port.received.pop('critique',None)
@@ -310,6 +312,17 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                         seen = observation(raw, step)
                         area={'workroom':'作業室','passage':'通路','storage':'倉庫'}.get(seen['place'],seen['place'])
                         hud={'condition':area,'senses':['vision'] if seen['visible'] else []}
+                        if free_body:
+                            visitor=next((x for x in seen['visible'] if x.get('kind')=='person'),None)
+                            fixture_signal=next((x.get('visible_form') for x in seen['visible']
+                                if str(x.get('visible_form','')).startswith('fixture_indicator_')),None)
+                            world_read=(('不在' if visitor is None else ('移動中' if abs(visitor.get('observed_lateral_speed_m_s',0.))>.05 else 'その場にいる')),
+                                        ('点灯' if fixture_signal=='fixture_indicator_lit' else '消灯'))
+                            if world_read!=last_environment:
+                                environment_text=f'人：{world_read[0]} ／ 器具：{world_read[1]}'
+                                print(f'稽古場の観測 | {step+1} | {area} | {environment_text}',flush=True)
+                                last_environment=world_read
+                            hud['environment']=environment_text
                         before_heart=heart_snapshot(ghost) if free_body else {}
                         await show_heart('observed',hud)
                         await take_critique()
