@@ -17,6 +17,8 @@ from brain_thought_local import BrainEngine
 from character_port import CharacterPort
 from embodied_ghost import EmbodiedGhost
 from ghost_clock import wall_ms
+from ghost_goals import Focus
+from self_direction import propose, validate, UNAVAILABLE
 from world_verify import dump
 from world_clock import open_world
 
@@ -37,36 +39,91 @@ def observed_route(seen):
                  x.get('route_observed') in ('clear', 'blocked', 'unverified')), 'unknown')
 
 class IndependentGhost(EmbodiedGhost):
+    def __init__(self, path):
+        super().__init__(path)
+        db=self.memory.db
+        with db:
+            db.execute("""CREATE TABLE IF NOT EXISTS independent_outcome(
+                       slot INTEGER PRIMARY KEY CHECK(slot=1), payload TEXT NOT NULL)""")
+        row=db.execute("SELECT payload FROM independent_outcome WHERE slot=1").fetchone()
+        self.last_body=json.loads(row[0]) if row else None
+        self.proposal=None
+
     def pick(self, seen, at):
-        d = super().pick(seen, at)
-        # Brain cannot move the body or select Ghost's goal. At a reported
-        # impasse it can add caution, but cannot turn an unknown route into a clear one.
-        if d['intent'] == 'approach' and (not any(o['id'] == d['object'] and o.get('route_observed') == 'clear' for o in seen['visible'])
-                                       or seen['brain_context']['priority'] == 'human_safety'):
-            if self.focus:
-                self.focus.purpose = 'inspect'
-            return {**d, 'intent':'inspect', 'reason':'inspection_without_approach_until_clear'}
-        return d
+        # Existing Heart, relationship, recovery and safety remain in charge.
+        original_focus=self.focus
+        d=super().pick(seen, at)
+        if d['intent'] in {'sleep','drowsy','protective_hold','cart_avoid','cart_watch'}:
+            return {**d, 'choice_source':'ghost_internal_priority'}
+        memory=self.last_body or {}
+        if (d['intent']=='approach' and memory.get('verb')=='approach'
+                and memory.get('object')==d['object'] and memory.get('world_status') in UNAVAILABLE):
+            self.focus=None
+            d={**d,'intent':'inspect','reason':'change_how_i_observe_after_failed_approach'}
+        if d['intent']=='approach' and not self.can_approach(seen,d['object']):
+            if self.focus:self.focus.purpose='inspect'
+            d={**d,'intent':'inspect','reason':'inspection_without_approach_until_clear'}
+        idea, rejection=validate(self.proposal, seen['visible'], self.last_body)
+        if original_focus and (d.get('stopped') or d['intent']=='wait' or d['object']==original_focus.object):
+            return {**d,'choice_source':'ghost_reassesses_its_own_goal'}
+        if idea and idea.verb=='wait':
+            # A thoughtful pause is possible, but inference cannot suppress a
+            # drive Ghost has reason to act on.
+            if d['intent']=='wait' or self.runtime.curiosity<.48:
+                self.focus=None
+                return {'intent':'wait','object':'','purpose':idea.purpose,
+                        'reason':'chosen_pause','choice_source':'brain_ghost'}
+        if idea and idea.verb!='wait':
+            # A body failure blocks repeating locomotion, not a deliberate look
+            # made from the safe position where the body stopped.
+            stationary_reconsider=(idea.verb=='inspect' and memory.get('object')==idea.target
+                                   and memory.get('verb')=='approach' and memory.get('world_status') in UNAVAILABLE)
+            eligible=((stationary_reconsider or at>=self.deferred.get(idea.target,0))
+                      and idea.target!=self.last_completed and self.runtime.curiosity>=.40)
+            if eligible and (idea.verb!='approach' or self.can_approach(seen,idea.target)):
+                self.focus=Focus(idea.target,at,'inspect',seen['place'])
+                return {'intent':idea.verb,'object':idea.target,'purpose':idea.purpose,
+                        'reason':'self_formulated_purpose_accepted_by_ghost','choice_source':'brain_ghost'}
+        return {**d, 'choice_source':'ghost','brain_proposal_rejected':rejection or 'ghost_preference'}
+
+    @staticmethod
+    def can_approach(seen,target):
+        return (seen['brain_context']['priority']!='human_safety' and
+                any(o['id']==target and o.get('route_observed')=='clear' for o in seen['visible']))
 
 async def decide(ghost, brain, seen, previous, uid):
-    route = observed_route(seen)
-    context = {'kind': 'autonomous_observation', 'path': route,
+    context = {'kind': 'autonomous_observation', 'path': observed_route(seen),
                'autonomous_observation': {
                    'visible': [{k:o[k] for k in ('id','kind','distance','visible_form','meaning_unknown','route_observed') if k in o}
                                for o in seen['visible']][:12],
                    'heart': {k:round(getattr(ghost.runtime,k), 3)
                              for k in ('mood','curiosity','attention','sleepiness','comfort')},
-                   'previous_body': previous}}
-    memo = await asyncio.to_thread(brain.review, seen, context, {})
+                   'previous_body': previous,
+                   'current_focus': ghost.focus.object if ghost.focus else None}}
+    memo = await asyncio.to_thread(brain.review,seen,context,{})
     seen['brain_context'] = {'priority': memo['priority'], 'summary': memo['summary']}
-    return ghost.dispatch(seen, max(wall_ms(), ghost._event_wall), uid)
+    packet=context['autonomous_observation']
+    packet['observed_priority']=memo['priority']
+    engine=brain.form_purpose if hasattr(brain,'form_purpose') else lambda packet:propose(brain,packet)
+    ghost.proposal=await asyncio.to_thread(engine,packet)
+    try:
+        return ghost.dispatch(seen,max(wall_ms(),ghost._event_wall),uid)
+    finally:
+        ghost.proposal=None
 
 def accept(ghost, body, command):
     if (body.get('id') != command['id'] or body.get('step') != command['step'] or
         body.get('constraints_ok') is not True or not ghost.receive(body)):
         raise RuntimeError('Did not receive a verified result for the active intent')
     ghost.checkpoint(at_ms=max(wall_ms(), ghost._event_wall))
-    return {k:v for k,v in body.items() if k in RESULT_FIELDS}
+    summary={k:v for k,v in body.items() if k in RESULT_FIELDS}
+    summary.update(verb=command['intent'],purpose=command.get('purpose',''),
+                   choice_source=command.get('choice_source','ghost'))
+    with ghost.memory.db as db:
+        db.execute("INSERT OR REPLACE INTO independent_outcome VALUES (1,?)",
+                   (json.dumps(summary,ensure_ascii=False),))
+    ghost.last_body=summary
+    return summary
 
 async def run(folder, godot, headless, cycles, brain_factory=BrainEngine):
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -86,7 +143,7 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine):
         step = 0
         status = 'failed'
         try:
-            previous = None  # Motion from a prior process is never replayed.
+            previous = ghost.last_body  # Context only; the old motor command is never replayed.
             ipc = folder/('character-' + token)
             ipc.mkdir(mode=0o700)
             world = open_world(folder/'environment')
@@ -106,7 +163,8 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine):
                         await port.send('ack', {'step':step})
                         step += 1
                         dump(folder/'status.json', {'state':'running','run':token,'verified_results':step,
-                             'last_intent':command['intent'],'last_result':previous['world_status']})
+                             'last_intent':command['intent'],'last_result':previous['world_status'],
+                             'purpose':command.get('purpose'),'choice_source':command.get('choice_source')})
                         print(f'{step} | Ghost: {command["intent"]} | NERVA: {previous["world_status"]}', flush=True)
             status = 'stopped'
         finally:
