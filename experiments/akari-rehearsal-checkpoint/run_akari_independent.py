@@ -29,6 +29,7 @@ from ghost_clock import wall_ms
 from ghost_goals import Focus
 from self_direction import propose, validate, UNAVAILABLE
 from independent_experience import ExperienceIndex
+from object_attunement import ObjectAttunement
 from motor_practice import MotorPractice
 from free_practice import FreePractice, FreeCadence
 from cart_practice import CartPractice
@@ -62,6 +63,7 @@ class IndependentGhost(EmbodiedGhost):
     def __init__(self, path, *, at_ms=None):
         super().__init__(path, at_ms=at_ms, resume_elapsed=False)
         self.experience=ExperienceIndex(self.memory.db)
+        self.object_attunement=ObjectAttunement(self.memory.db)
         self.last_scene=None
         db=self.memory.db
         with db:
@@ -144,6 +146,9 @@ class IndependentGhost(EmbodiedGhost):
                 any(o['id']==target and o.get('route_observed')=='clear' for o in seen['visible']))
 
 async def decide(ghost, brain, seen, previous, uid):
+    if seen.get('free_body'):
+        # Own visually grounded memory changes Heart before Brain sees the current state.
+        seen['object_notices']=ghost.object_attunement.look(seen,ghost.runtime)
     context = {'kind': 'autonomous_observation', 'path': observed_route(seen),
                'autonomous_observation': {
                    'place': seen['place'],
@@ -153,6 +158,7 @@ async def decide(ghost, brain, seen, previous, uid):
                              for k in ('mood','curiosity','attention','sleepiness','comfort')},
                    'previous_body': previous,
                    'recalled_observations':ghost.experience.relevant(seen),
+                   'object_recognition':seen.get('object_notices',[]),
                    'current_focus': ghost.focus.object if ghost.focus else None}}
     memo = await asyncio.to_thread(brain.review,seen,context,{})
     seen['brain_context'] = {'priority': memo['priority'], 'summary': memo['summary']}
@@ -174,6 +180,8 @@ def accept(ghost, body, command):
     at=max(wall_ms(),ghost._event_wall)
     if ghost.last_scene is not None:
         ghost.experience.remember(ghost.last_scene,command,body,at)
+        if ghost.last_scene.get('free_body') and ghost.object_attunement.remember(ghost.last_scene,command,body):
+            print(f'物の経験を記憶 | {command["step"]+1} | 実際に確認した表示：{body["observed_indicator"]}',flush=True)
     ghost.checkpoint(at_ms=at)
     summary={k:v for k,v in body.items() if k in RESULT_FIELDS}
     summary.update(place=(ghost.last_scene or {}).get('place','akari-room'),verb=command['intent'],purpose=command.get('purpose',''),
@@ -331,6 +339,14 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                         free_plan=free_practice.choose(seen,command) if free_practice else None
                         if free_plan:
                             command={**command,'free_stride':{k:free_plan[k] for k in ('turn','length')}}
+                        notices=seen.get('object_notices',[])
+                        if notices:
+                            n=notices[0]
+                            word={'unexamined':'まだ調べていない形','familiar_feature':'以前に確認した特徴',
+                                  'unexpected_feature':'覚えていた特徴と違う'}[n['recognition']]
+                            hud['recognition']=word
+                            if n['fresh']:
+                                print(f'物への関心 | {step+1} | {word} | 好奇心 {ghost.runtime.curiosity:.3f} / 注意 {ghost.runtime.attention:.3f}',flush=True)
                         hud['action']=command['intent']
                         await show_heart('choice',hud)
                         if stop.is_set() or (folder/'STOP').exists():

@@ -120,6 +120,7 @@ func update_panel(data:Variant,online:bool)->void:
 	details.text="気分の平常値：%d   %s" % [roundi(100.*float(lv.get("usual_mood",0.))),senses_label]
 	if not condition_hint.is_empty():details.text+="\n条件："+condition_hint
 	if ex.has("environment"):details.text+="\n外の変化："+str(ex.environment)
+	if ex.has("recognition"):details.text+="\n物の記憶："+str(ex.recognition)
 	if not chosen.is_empty():details.text+="\n選択："+chosen
 	var body_code:=str(ex.get("body",""))
 	if not body_code.is_empty():details.text+="\n身体："+str(BODY.get(body_code,body_code))

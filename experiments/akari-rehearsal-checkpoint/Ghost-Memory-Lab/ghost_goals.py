@@ -101,8 +101,10 @@ class GoalGhost(RestartableGhost):
             return {'intent':'wait','object':'','stopped':stop,'reason':'object_no_longer_perceived'}
         if self.focus:
             return {'intent':self.focus.purpose,'object':self.focus.object,'reason':'unfinished_goal'}
+        interest={n["target"]:n for n in observation.get("object_notices",())}
+        unexpected={k for k,n in interest.items() if n["fresh"] and n["recognition"]=="unexpected_feature"}
         if self.last_completed and len(visible)>1:
-            visible={k:v for k,v in visible.items() if k!=self.last_completed}
+            visible={k:v for k,v in visible.items() if k!=self.last_completed or k in unexpected}
         scores={}
         purposes={}
         reasons={}
@@ -141,7 +143,7 @@ class GoalGhost(RestartableGhost):
             preference=self.transfer.preference(o.get('visible_form'),room,at)
             if preference:
                 reasons[k]='uses_experience_from_other_rooms'
-            scores[k]=score+preference
+            scores[k]=score+preference+interest.get(k,{}).get('interest_bias',0.)
         if scores:
             k=max(scores,key=lambda x:(scores[x],x))
             if scores[k]>.27:

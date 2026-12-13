@@ -1772,6 +1772,7 @@ func _process(raw_dt:float) -> void:
 				"guard_intervened":scope_guard,"body_revision":action}
 			if coupled_rehearsal:seen_revision["same_scene"]=coupled_history.duplicate(true)
 			write("finish",{"free_motion":free_readback,"body_feedback":body_feedback_rows.duplicate(true),"scope_outcome":scope_outcome,"unfamiliar_outcome":unfamiliar_outcome,"partner_outcome":partner_outcome,"revision_readback":seen_revision,"motor":physical,"locomotion":locomotion,"reflex":reflex.duplicate(true),"cart_gaze":gaze,"step":step,"id":received.id,"object":target,"world_status":status,
+				"observed_indicator":("lit" if free_lit else "dark") if os_free and target==DETAIL_ITEM and status=="observed" and str(received.intent)=="inspect" else null,
 				"head_yaw":yaw,"first_yaw":first_yaw,"peak_yaw":peak_yaw,"peak_pitch":peak_pitch,"requested_yaw":requested,
 				"practice_readback":practice_meter.snapshot(),"pose_seam":seam_stats.duplicate(true),"pose_transition_enabled":pose_transition_enabled,
 				"social_peak_rad":social_peak,"character_talk":character_talk_result(),"fact_receipts":fact_receipts,"speech_playback":voice.result.duplicate(true),"speech_frames":speech_frames.duplicate(true),"witnessed_movement":witness,"hold_observed":hold and peak_pitch>.04,"constraints_ok":min_sleeve_alignment()>.99})

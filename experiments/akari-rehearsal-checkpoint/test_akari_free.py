@@ -53,3 +53,38 @@ class Cadence(unittest.TestCase):
         for _ in range(3):cadence.observe('wait','idle')
         self.assertFalse(cadence.observe('inspect','observed')['change'])
         self.assertFalse(cadence.observe('wait','idle')['change'])
+
+
+class ObjectHeart(unittest.TestCase):
+    def test_observed_evidence_changes_response_to_same_shape_after_reload(self):
+        from types import SimpleNamespace
+        from nerva.object_attunement import ObjectAttunement
+        db=sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        def room(name,handle,state):
+            return {"place":name,"visible":[{"id":handle,"kind":"item","visible_form":"fixture_indicator_"+state}]}
+        def heart():
+            return SimpleNamespace(action="idle",comfort=.6,sleepiness=.15,attention=.4,curiosity=.4)
+        first=ObjectAttunement(db)
+        observed=room("workroom","case-a","dark")
+        novice=heart()
+        self.assertEqual(first.look(observed,novice)[0]["recognition"],"unexamined")
+        unchanged=novice.curiosity
+        first.look(observed,novice)
+        self.assertEqual(novice.curiosity,unchanged)
+        command={"id":"check","intent":"inspect","object":"case-a"}
+        receipt={"id":"check","object":"case-a","constraints_ok":True,"observed_indicator":"dark"}
+        self.assertFalse(first.remember(observed,command,{**receipt,"world_status":"occluded"}))
+        self.assertTrue(first.remember(observed,command,{**receipt,"world_status":"observed"}))
+        later=ObjectAttunement(db)
+        familiar=heart()
+        self.assertEqual(later.look(room("annex","case-b","dark"),familiar)[0]["recognition"],"familiar_feature")
+        self.assertLess(familiar.curiosity,.4)
+        changed=heart()
+        self.assertEqual(later.look(room("annex","case-b","lit"),changed)[0]["recognition"],"unexpected_feature")
+        self.assertGreater(changed.curiosity,novice.curiosity)
+        self.assertGreater(changed.attention,novice.attention)
+        sleeping=heart()
+        sleeping.action="sleep"
+        self.assertEqual(later.look(observed,sleeping),[])
+        self.assertEqual(sleeping.curiosity,.4)
