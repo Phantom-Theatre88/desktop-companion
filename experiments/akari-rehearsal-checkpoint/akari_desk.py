@@ -24,11 +24,12 @@ CREATE TABLE IF NOT EXISTS desk_turn(
  response TEXT NOT NULL, result_state TEXT NOT NULL);
 """
 MAX_STEPS=6
+DESK_CONTEXT_TOKENS=4096
 
 # Explicit signals only. This is a fail-closed guard, not the model's task
 # interpretation: it prevents ordinary chat from claiming observed work.
 DIRECT_CHECK=re.compile(r"照合して|比較して|確認して|調べて|探して|読んで|検証して|"
-                        r"(?:check|compare|inspect|look up|verify|read)",re.I)
+                        r"\b(?:check|compare|inspect|look up|verify|read)\b",re.I)
 
 GRAMMAR=r'''root ::= "{" w "\"op\"" w ":" w op w "," w "\"file\"" w ":" w number w "," w "\"field\"" w ":" w string w "," w "\"reply\"" w ":" w string w "}"
 op ::= "\"find\"" | "\"check\"" | "\"compare\"" | "\"answer\"" | "\"ask\""
@@ -76,6 +77,7 @@ class Partner:
         if not scope:
             raise ValueError("未登録のプロジェクトです")
         files=json.loads(scope["files"])
+        named_files={name for name in files if name.casefold() in message.casefold()}
         # Files explicitly registered to this local project are read-only grants,
         # never inherited by a different project or expanded by the model.
         dbpath=self.folder/"brain-partner.sqlite3"
@@ -134,16 +136,20 @@ class Partner:
                     if asked:
                         outcome="clarify"
                         reply=msg or "どの点を確認したいか教えてください。"
-                    elif not receipts and (DIRECT_CHECK.search(message) or any(f.casefold() in message.casefold() for f in files)):
+                    elif not receipts and (DIRECT_CHECK.search(message) or named_files):
                         outcome="partial"
                         reply="まだ資料を確認できていません。確認済みの結果としては返せません。"
                     elif not receipts:
                         outcome="answered" if msg else "clarify"
                         reply=msg or "確認したいことをもう少し具体的に教えてください。"
                     else:
-                        outcome="partial" if any(unresolved(r) for r in receipts) else "answered"
+                        confirmed={r["file"] for r in receipts if "file" in r and not unresolved(r)}
+                        missing=named_files-confirmed
+                        outcome="partial" if missing or any(unresolved(r) for r in receipts) else "answered"
                         reply=("確認できた範囲を返します。未確認の項目が残っています。" if outcome=="partial"
                                else "確認できた結果です。")
+                        if missing:
+                            reply+=" 未確認の指定資料："+ "、".join(clean(name) for name in sorted(missing))
                     break
                 token=(op,i,field.casefold())
                 if token in used or not field or (op=="compare" and i!=0) or (op!="compare" and not 1<=i<=len(files)):
@@ -276,7 +282,8 @@ def main():
                 box.history(a.project)
             ghost=RestartableGhost(folder/"ghost.sqlite3",resume_elapsed=False)
             try:
-                with BrainEngine(folder/"local-brain.log") as brain:
+                print("AKARI ｜ ローカルBrainを読み込み中…",flush=True)
+                with BrainEngine(folder/"local-brain.log", context_tokens=DESK_CONTEXT_TOKENS) as brain:
                     akari=Partner(folder,brain,ghost)
                     project=a.project
                     print(f"AKARI ｜ {project} ｜ ローカル起動。:project で切替、Ctrl+Dで終了。",flush=True)

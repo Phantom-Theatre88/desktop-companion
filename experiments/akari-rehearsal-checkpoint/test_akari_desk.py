@@ -44,6 +44,14 @@ class DeskTest(unittest.TestCase):
                 self.assertNotIn("二つを見て",brain.prompts[0])
                 self.assertNotIn("工程.txt",brain.prompts[0])
                 self.assertNotIn("搬入時刻",str(body.experience()))
+                brain=BrainTransport([("check",1,"搬入時刻",""),("answer",0,"","完了しました")])
+                body.brain=brain
+                r=body.turn("舞台","工程.txtと訂正.txtの搬入時刻を確認して")
+                self.assertEqual(r["state"],"partial")
+                self.assertIn("未確認の指定資料：訂正.txt",r["text"])
+                self.assertNotIn("完了しました",r["text"])
+                body.brain=BrainTransport([("answer",0,"","Verified.")])
+                self.assertEqual(body.turn("舞台","Check the arrival time.")["state"],"partial")
             finally:
                 ghost.memory.close()
 

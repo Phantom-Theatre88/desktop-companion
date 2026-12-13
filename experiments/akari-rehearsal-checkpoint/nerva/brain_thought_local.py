@@ -18,11 +18,12 @@ def local_model():
     layer=next(x for x in manifest["layers"] if x["mediaType"]=="application/vnd.ollama.image.model")
     return root/"blobs"/layer["digest"].replace(":","-")
 class BrainEngine:
-    def __init__(self, log):
+    def __init__(self, log, *, context_tokens=2048):
+        self.context_tokens=context_tokens
         self.log=Path(log); self.proc=None
         self.rules=RULES.read_text()
         self.rules_sha256=hashlib.sha256(self.rules.encode()).hexdigest()
-        self.engine_path=Path(os.environ.get("AKARI_LLAMA_SERVER",str(DEFAULT_BASE)))
+        self.engine_path=Path(os.environ.get("AKARI_LLAMA_SERVER",str(DEFAULT_BASE))).expanduser()
         self.model=local_model()
         self.client=urllib.request.build_opener(urllib.request.ProxyHandler({}))
         self.online=False
@@ -41,7 +42,7 @@ class BrainEngine:
         self.log.parent.mkdir(parents=True,exist_ok=True)
         with self.log.open("ab") as f:
             self.proc=subprocess.Popen([str(self.engine_path),"--model",str(self.model),"--host","127.0.0.1","--port",str(self.port),
-                "--ctx-size","2048","--threads","6","--n-gpu-layers","0","--parallel","1","--api-key",self.secret],stderr=f,stdout=f)
+                "--ctx-size",str(self.context_tokens),"--threads","6","--n-gpu-layers","0","--parallel","1","--api-key",self.secret],stderr=f,stdout=f)
         try:
             for _ in range(150):
                 try:
