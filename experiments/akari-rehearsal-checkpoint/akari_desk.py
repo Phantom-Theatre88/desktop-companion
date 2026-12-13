@@ -7,7 +7,7 @@ from html import unescape
 from pathlib import Path
 import re
 import secrets
-import select
+import select as io_select
 import sqlite3
 import time
 import sys
@@ -52,6 +52,8 @@ class Partner:
         self._next_notice=0.0
         self.social=DeskGhost(ghost)
         self.social.init()
+        self._partner_seen_at=None
+        self._social_attempt=0
 
     def call(self, packet):
         prompt=(
@@ -65,6 +67,7 @@ class Partner:
            "If previous_draft_request is provided, use it to resume the job and recheck current evidence. "
            "When draft_requested is true, after checking the relevant approved sources, use draft with file 0, a short title in field, and the actual usable draft in reply, not a status update. Label assumptions and never invent a source, fact, or number. If a material decision is missing, ask. Otherwise never use draft. "
            "For idle_observation only: do not take an action. Choose ask if the verified change is worth bringing up now and compose a question about that change; otherwise choose answer with an empty reply to stay silent. Do not assume what a revised file says; only change of version is observed. Use file 0 and empty field. "
+           "For ghost_initiative only: Ghost has already chosen a small moment of conversation, not a work alert. Phrase one short natural first-person opener in Japanese, consistent with the supplied feeling and tone. No project fact, assumed human emotion or availability, memory claim, repeated demand, or action. Use answer with file 0 and empty field. Use an empty reply if it would be intrusive. "
            "Return only JSON in order: op, file, field, reply. reply is used for ask, draft, and conversational answer; for grounded tasks AKARI attaches unchanged receipts.\n"
            +json.dumps(packet,ensure_ascii=False).replace("<","\\u003c")
            +"<end_of_turn>\n<start_of_turn>model\n")
@@ -88,6 +91,7 @@ class Partner:
             binding=inbox.notion_binding(project)
         if not scope:
             raise ValueError("未登録のプロジェクトです")
+        self._partner_seen_at=self.social.contact()
         files=json.loads(scope["files"])
         named_files={name for name in files if name.casefold() in message.casefold()}
         # Files explicitly registered to this local project are read-only grants,
@@ -379,6 +383,33 @@ class Partner:
                 return statement
         return None
 
+    def initiate(self, input_waiting=lambda:False):
+        """Ghost-originated local conversation, independent of project/files."""
+        if (self.folder/"STOP").exists() or input_waiting():
+            return None
+        db=self.ghost.memory.db
+        last=db.execute("SELECT last_spoke FROM desk_social_clock WHERE id=1").fetchone()[0]
+        intent=self.social.initiative(partner_seen_at=self._partner_seen_at,
+                    earliest=max(self._social_attempt,(last+300_000) if last is not None else 0))
+        if intent is None:
+            return None
+        self._social_attempt=self.ghost._event_wall+60_000
+        try:
+            choice=self.call({"ghost_initiative":intent})
+        except (OSError,RuntimeError,ValueError,KeyError,TypeError):
+            return None
+        message=choice["reply"].strip()
+        if (choice["op"]!="answer" or choice["file"] or choice["field"] or not 1<=len(message)<=95
+                or (self.folder/"STOP").exists() or input_waiting()):
+            return None
+        # Persist pacing; neither private project data nor the utterance itself
+        # become Ghost's personal history in this path.
+        now=self.social.clock()
+        with db:
+            db.execute("UPDATE desk_social_clock SET last_spoke=? WHERE id=1",(now,))
+        self.social.spoke(now)
+        return message
+
     def experience(self):
         db=self.ghost.memory.db
         db.execute("CREATE TABLE IF NOT EXISTS desk_experience(seq INTEGER PRIMARY KEY, outcome TEXT NOT NULL)")
@@ -447,14 +478,19 @@ def read_input(desk, project):
         return input("kim > ")
     print("kim > ",end="",flush=True)
     while not (desk.folder/"STOP").exists():
-        if select.select([sys.stdin],[],[],15)[0]:
+        if io_select.select([sys.stdin],[],[],15)[0]:
             line=sys.stdin.readline()
             if not line:
                 raise EOFError
             return line
-        message=desk.followup(project)
+        waiting=lambda:bool(io_select.select([sys.stdin],[],[],0)[0])
+        message=desk.initiate(waiting)
         if message:
-            print("\nAKARI（先に確認）> "+message+"\nkim > ",end="",flush=True)
+            print("\nAKARI > "+message+"\nkim > ",end="",flush=True)
+        elif not waiting():
+            notice=desk.followup(project)
+            if notice:
+                print("\nAKARI（資料の更新）> "+notice+"\nkim > ",end="",flush=True)
     raise EOFError
 
 
