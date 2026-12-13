@@ -21,7 +21,7 @@ from nerva.conversation import Inbox
 from akari_desk import Partner, handle_input, DESK_CONTEXT_TOKENS
 from nerva.notion_memory import MemoryUnavailable
 from nerva import talk as nerva_talk
-from ghost_core import SemanticEvent
+from ghost_core import SemanticEvent, HeartSnapshot
 from nerva.work_voice import prepare_next, clear_interrupted, finish, observed
 from character_port import CharacterPort
 from embodied_ghost import EmbodiedGhost
@@ -30,6 +30,7 @@ from ghost_goals import Focus
 from self_direction import propose, validate, UNAVAILABLE
 from independent_experience import ExperienceIndex
 from motor_practice import MotorPractice
+from free_practice import FreePractice
 from cart_practice import CartPractice
 from rehearsal_conditions import snapshot as heart_snapshot
 from workdesk import WorkDesk
@@ -40,14 +41,18 @@ from world_clock import open_world
 PERCEPT_FIELDS = frozenset(('id', 'visibility', 'kind', 'distance', 'brightness',
     'relative_m', 'bearing_rad', 'visible_form', 'observed_approach_m_s', 'identity',
     'meaning_unknown', 'route_observed', 'detail', 'foot_in_path', 'heading_toward_feet',
-    'observed_lateral_speed_m_s'))
+    'observed_lateral_speed_m_s', 'public_call'))
 RESULT_FIELDS = frozenset(('world_status', 'constraints_ok', 'object'))
 
 def observation(raw, step):
     place=raw.get('place')
-    return {'step': step, 'place': place[:100] if isinstance(place,str) and place else 'akari-room', 'cue': None,
+    seen={'step': step, 'place': place[:100] if isinstance(place,str) and place else 'akari-room', 'cue': None,
             'visible': [{k: v for k, v in o.items() if k in PERCEPT_FIELDS}
                         for o in raw['visible'] if o.get('visibility') == 'visible']}
+    body=raw.get('free_body')
+    if isinstance(body,dict) and type(body.get('heading')) in (int,float) and math.isfinite(body['heading']):
+        seen['free_body']={'heading':body['heading']}
+    return seen
 
 def observed_route(seen):
     return next((x['route_observed'] for x in seen['visible'] if
@@ -77,7 +82,7 @@ class IndependentGhost(EmbodiedGhost):
         # in a different room whose object happens to share a display ID.
         if memory.get('place', 'akari-room') != seen['place']:
             memory={}
-        if (d['intent']=='approach' and memory.get('verb')=='approach'
+        if (not seen.get('free_body') and d['intent']=='approach' and memory.get('verb')=='approach'
                 and memory.get('object')==d['object'] and memory.get('world_status') in UNAVAILABLE):
             self.focus=None
             d={**d,'intent':'inspect','reason':'change_how_i_observe_after_failed_approach'}
@@ -107,6 +112,26 @@ class IndependentGhost(EmbodiedGhost):
                         'reason':'self_formulated_purpose_accepted_by_ghost','choice_source':'brain_ghost'}
         return {**d, 'choice_source':'ghost','brain_proposal_rejected':rejection or 'ghost_preference'}
 
+    def receive(self, body):
+        free=body.get('free_motion')
+        if free and self.pending is not None and self.pending[2]['intent']=='approach':
+            decision=self.pending[2]
+            if (body.get('id')!=decision['id'] or body.get('object')!=decision['object']
+                    or body.get('constraints_ok') is not True
+                    or free.get('result') not in ('stepped','arrived','blocked','body_unavailable')):
+                return False
+            if free['result']=='arrived':
+                if self.focus:self.focus.purpose='inspect'
+                self.runtime.last_meaningful_ms=self.runtime.elapsed_ms
+            elif free['result']=='blocked':
+                self.outcome_affect('path_interrupted',{'distance_advanced_m':free.get('distance',0.)})
+                self.heart.observe(HeartSnapshot(self.runtime.mood,self.runtime.comfort,self.runtime.elapsed_ms))
+            elif free['result']=='stepped' and free.get('distance',0.)>.025:
+                self.runtime.last_meaningful_ms=self.runtime.elapsed_ms
+            self.pending=None
+            return True
+        return super().receive(body)
+
     @staticmethod
     def can_approach(seen,target):
         return (seen['brain_context']['priority']!='human_safety' and
@@ -116,7 +141,7 @@ async def decide(ghost, brain, seen, previous, uid):
     context = {'kind': 'autonomous_observation', 'path': observed_route(seen),
                'autonomous_observation': {
                    'place': seen['place'],
-                   'visible': [{k:o[k] for k in ('id','kind','distance','visible_form','meaning_unknown','route_observed') if k in o}
+                   'visible': [{k:o[k] for k in ('id','kind','distance','visible_form','meaning_unknown','route_observed','relative_m','public_call') if k in o}
                                for o in seen['visible']][:12],
                    'heart': {k:round(getattr(ghost.runtime,k), 3)
                              for k in ('mood','curiosity','attention','sleepiness','comfort')},
@@ -199,7 +224,8 @@ def daily_body_result(ghost, command, result):
 
 
 async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_factory=None,
-              *, desk_project=None, desk_stream=None, rehearsal=False, motor_mode="train"):
+              *, desk_project=None, desk_stream=None, rehearsal=False, motor_mode="train", free_body=False):
+    rehearsal=rehearsal or free_body
     if motor_mode not in ("train", "frozen", "baseline", "off"):
         raise ValueError("Invalid local motor mode")
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -219,6 +245,7 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
         ghost = IndependentGhost(folder/'ghost.sqlite3')
         walking = MotorPractice(ghost.memory.db,motor_mode,version=7)
         tracking = CartPractice(ghost.memory.db,motor_mode)
+        free_practice=FreePractice(ghost.memory.db) if free_body else None
         step = 0
         status = 'failed'
         work=asyncio.create_task(work_loop(folder,stop))
@@ -240,8 +267,16 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                 if desk:
                     with Inbox(folder) as box:box.history(desk_project)
                     print(f"AKARI ｜ {desk_project} ｜ 同じGhostで身体とテキストが起動。",flush=True)
-                async with CharacterPort(ipc) as port, _Body(godot, headless, ipc, world, rehearsal=rehearsal) as app:
+                async with CharacterPort(ipc) as port, _Body(godot, headless, ipc, world, rehearsal=rehearsal,free_body=free_body) as app:
                     heart_seq=0
+                    last_free=None
+                    def take_critique():
+                        if not free_practice or last_free is None:return
+                        packet=port.received.pop('critique',None)
+                        if (packet and packet.get('text')=='おかしい'
+                                and packet.get('id')==last_free[0] and packet.get('step')==last_free[1]
+                                and free_practice.critique(last_free[0])):
+                            print('ダメ出し：おかしい（動きの指定なし）',flush=True)
                     async def show_heart(kind, extra):
                         nonlocal heart_seq
                         if not rehearsal:return
@@ -268,14 +303,19 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                         area={'workroom':'作業室','passage':'通路','storage':'倉庫'}.get(seen['place'],seen['place'])
                         hud={'condition':area,'senses':['vision'] if seen['visible'] else []}
                         await show_heart('observed',hud)
+                        take_critique()
                         command = await decide(ghost, brain, seen, previous, f'{token}-{step}')
+                        take_critique()
+                        free_plan=free_practice.choose(seen,command) if free_practice else None
+                        if free_plan:
+                            command={**command,'free_stride':{k:free_plan[k] for k in ('turn','length')}}
                         hud['action']=command['intent']
                         await show_heart('choice',hud)
                         if stop.is_set() or (folder/'STOP').exists():
                             break
                         # NERVA may adapt how the intent moves; never change Ghost's intent.
                         scorer = tracking if command['intent'] in ('cart_avoid','cart_watch') else walking
-                        plan = scorer.propose(seen, command)
+                        plan = None if free_body else scorer.propose(seen, command)
                         if plan:
                             command = {**command, 'motor_practice':plan}
                         presentation = None
@@ -309,6 +349,13 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                         result = await port.incoming(app, 'finish', lambda r:r.get('id')==command['id'],
                                                      deadline=min(75., max(18., float(duration)+6.)))
                         previous = accept(ghost, result, command)
+                        motion=result.get('free_motion',{})
+                        free_saved=bool(free_plan and free_practice.remember(command['id'],free_plan,motion))
+                        if free_saved:
+                            last_free=(command['id'],step)
+                            print(f'自由稽古 | {seen["place"]} | {motion["result"]} | X/Z 実測 {motion["translation"]} | 歩数 {motion["footfalls"]}',flush=True)
+                        else:
+                            last_free=None
                         hud['body']=previous['world_status']
                         if (result.get('locomotion') or {}).get('settled') or (result.get('reflex') or {}).get('contact'):
                             hud['senses']=[*hud['senses'],'touch']
@@ -346,7 +393,8 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                                 status_label['recorded']='安全・姿勢基準未達（候補から除外）'
                             motor_note=('設定 %s ｜ %s ｜ 採用 %s' % (learned['recipe'],
                                 status_label.get(learned['state'],learned['state']),
-                                learned.get('selected_after','–'))) if learned else 'この動きは学習対象外'
+                                learned.get('selected_after','–'))) if learned else (
+                                '自由稽古の実測を保存' if free_saved else 'この動きは学習対象外')
                             ack['os_rehearsal']={'place':seen['place'],'motor':motor_note}
                         await port.send('ack', ack)
                         step += 1
@@ -371,11 +419,11 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
     return step
 
 class _Body:
-    def __init__(self, godot, headless, ipc, world, *, rehearsal=False):
+    def __init__(self, godot, headless, ipc, world, *, rehearsal=False, free_body=False):
+        stage_mode='living-open-os-free' if free_body else ('living-open-os-rehearsal' if rehearsal else 'living-open-autonomous')
         self.args = [godot, '--path', str(ROOT), *(['--headless'] if headless else []),
                      'res://nerva/world.tscn', '--', str(ipc),
-                     ('living-open-os-rehearsal' if headless else 'living-open-os-rehearsal-visible') if rehearsal
-                     else ('living-open-autonomous' if headless else 'living-open-autonomous-visible'),
+                     stage_mode+('' if headless else '-visible'),
                      '0', str(world), 'embodied']
     async def __aenter__(self):
         self.app = await asyncio.create_subprocess_exec(*self.args)
@@ -403,12 +451,14 @@ def main():
     p.add_argument('--cycles', type=int, default=0, help='limit for verification only; normally runs until stopped')
     p.add_argument('--rehearsal', action='store_true', help='varied local Godot conditions in the same AKARI OS')
     p.add_argument('--freeze-motor', action='store_true', help='use the learned controller without updating it in evaluation')
+    p.add_argument('--free-body', action='store_true', help='local directional movement practice; no route script')
     a = p.parse_args()
+    if a.free_body and a.freeze_motor:p.error('--freeze-motor applies to the existing gait rig, not free-body practice')
     if a.work_only and a.project: p.error('--project needs the body runtime')
     if a.cycles < 0: p.error('cycles must be nonnegative')
     folder=a.data_dir.expanduser().resolve()
     asyncio.run(work_only(folder) if a.work_only else run(folder,a.godot,a.headless,a.cycles,desk_project=a.project,
-        rehearsal=a.rehearsal,motor_mode="frozen" if a.freeze_motor else "train"))
+        rehearsal=a.rehearsal,free_body=a.free_body,motor_mode="frozen" if a.freeze_motor else "train"))
 
 if __name__ == '__main__':
     main()

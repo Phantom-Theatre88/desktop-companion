@@ -50,7 +50,7 @@ class CharacterPort:
                         while len(self.body_feedback)>64:
                             self.body_feedback.pop(next(iter(self.body_feedback)))
                         self.wakeup.set()
-                elif kind in ('seen','finish','stage_event'): 
+                elif kind in ('seen','finish','stage_event','critique'):
                     self.received[kind]=data
                     self.wakeup.set()
         except ConnectionClosed:

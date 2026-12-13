@@ -43,7 +43,7 @@ const ACTION_NAMES:={"cart_watch":"箱を見送り、その場にいる","cart_a
 	"sleep":"休む","drowsy":"眠気で休む","protective_hold":"体を守る"}
 const RESULT_NAMES:={"cart_avoided":"視線を保って回避","cart_watched":"視線を保って見送り","cart_reflex":"反射で回避","cart_not_tracked":"追視を確認できず","approached":"到達","path_interrupted":"進路が塞がり中断","not_reached":"届かなかった",
 	"body_unavailable":"身体停止中","observed":"観察できた","idle":"対象なし","occluded":"視界が遮られた",
-	"not_aligned":"向き切れなかった","acknowledged":"応答できた"}
+	"stepped":"身体を動かした","not_aligned":"向き切れなかった","acknowledged":"応答できた"}
 var socket:WebSocketPeer
 var motor_on:=true
 var ghost_switch:=true
@@ -411,6 +411,44 @@ var open_room:="workroom"
 var open_layout:=false
 var autonomous_layout:=false
 var os_rehearsal:=false
+const FreeMotor=preload("res://nerva/free_motor.gd")
+var os_free:=false
+var free_motor:RefCounted
+var free_scene:=-1
+var free_wall:MeshInstance3D
+var free_bounds:=Rect2()
+var free_start_range:=0.
+var free_latest:Dictionary={}
+var free_critique:Button
+func free_clearance(start:Vector3, between:Vector3, extent:float)->float:
+	var radius:=.23
+	for i in range(1,1+int(ceil(extent/.012))):
+		var d:=minf(extent,.012*i)
+		var at:=start+between*d
+		var xz:=Vector2(at.x,at.z)
+		var person:Vector3=objects["visitor"]
+		var near_person:=xz.distance_to(Vector2(person.x,person.z))<.47
+		if near_person or free_bounds.grow(radius).has_point(xz) or absf(at.x)>1.45 or at.z<-.18 or at.z>2.9:
+			return maxf(0.,d-.022)
+	return extent
+
+func free_layout()->void:
+	var n:=int(step/12.)
+	if n==free_scene:return
+	free_scene=n
+	avatar.position=Vector3.ZERO
+	avatar.rotation.y=0.
+	var offset:float=[0.,.50,-.42][n%3]
+	var width:float=[.54,.68,.62][n%3]
+	free_bounds=Rect2(offset-width*.5,.64,width,.33)
+	free_wall.position=Vector3(offset,.51,.80)
+	(free_wall.mesh as BoxMesh).size=Vector3(width,1.02,.33)
+	objects["障害物"]=Vector3(offset,.55,.80)
+	objects[DETAIL_ITEM]=Vector3([0.,-.55,.62][n%3],1.18,1.95)
+	objects["visitor"]=Vector3([.10,-.48,.63][n%3],1.15,2.27)
+	for key in [DETAIL_ITEM,"visitor","障害物"]:
+		if object_markers.has(key):object_markers[key].position=objects[key]
+	open_room=["作業室","搬入口","通路"][n%3]
 var os_rehearsal_last:Dictionary={}
 var open_quiet:=false
 var open_approach:=false
@@ -535,7 +573,18 @@ func _ready() -> void:
 			features[str(item.id)]=item
 	open_layout=world_layout.begins_with("living-open")
 	autonomous_layout=world_layout.begins_with("living-open-autonomous")
-	os_rehearsal=world_layout.begins_with("living-open-os-rehearsal")
+	os_free=world_layout.begins_with("living-open-os-free")
+	os_rehearsal=os_free or world_layout.begins_with("living-open-os-rehearsal")
+	if os_free:
+		objects["障害物"]=Vector3.ZERO
+		features["障害物"]={"kind":"obstacle","brightness":.22,"visible_form":"crate"}
+		free_motor=FreeMotor.new(self)
+		free_wall=MeshInstance3D.new()
+		free_wall.mesh=BoxMesh.new()
+		var blocker:=StandardMaterial3D.new()
+		blocker.albedo_color=Color("#8d6748")
+		free_wall.material_override=blocker
+		add_child(free_wall)
 	if open_layout:
 		var data:Variant=JSON.parse_string(FileAccess.get_file_as_string(args[3]))
 		if not data is Dictionary or not data.has("epoch_ms") or not data.has("seed"):
@@ -558,7 +607,7 @@ func _ready() -> void:
 			approach.open_stride=bool(ledger.get("open_stride",false))
 			approach.torso_counter=bool(ledger.get("torso_counter",false))
 		objects["passing_fixture"]=Vector3(0.,.14,.26)
-	if world_layout in ["living-visible","living-review","living-open-visible","living-open-review","custom-review","living-open-autonomous-visible","living-open-os-rehearsal-visible"]:
+	if world_layout in ["living-visible","living-review","living-open-visible","living-open-review","custom-review","living-open-autonomous-visible","living-open-os-rehearsal-visible","living-open-os-free-visible"]:
 		view_only=true
 		capture_review=world_layout.ends_with("-review")
 		add_live_view()
@@ -614,6 +663,16 @@ func _ready() -> void:
 			ghost_switch=not ghost_switch
 			if not ghost_switch and socket:socket.close()
 		)
+		if os_free:
+			free_critique=Button.new()
+			free_critique.text="おかしい"
+			free_critique.disabled=true
+			free_critique.pressed.connect(func():
+				if free_latest.is_empty():return
+				write("critique",{"id":free_latest.id,"step":free_latest.step,"text":"おかしい"})
+				free_critique.disabled=true
+				info.text+="\nダメ出し：おかしい")
+			col.add_child(free_critique)
 		if practice_demo:
 			get_window().title="Godot ｜ AKARI つま先の実地試験" if feet_demo else "Godot ｜ AKARIの稽古後・初見の通路"
 			if feet_demo:
@@ -735,6 +794,9 @@ func send_motion_feedback(kind:String, actual:Dictionary)->void:
 func read(name:String) -> Variant:
 	return mailbox.get(name)
 func advance_world() -> void:
+	if os_free:
+		free_layout()
+		return
 	if autonomous_layout:
 		open_room="akari-room"
 		return
@@ -760,6 +822,7 @@ func advance_world() -> void:
 			object_markers[key].position=objects[key]
 
 func object_is_visible(key:String,mid_motion:=false)->bool:
+	if os_free:return key in [DETAIL_ITEM,"visitor","障害物"]
 	if autonomous_layout:
 		return key in ["paper","lamp",DETAIL_ITEM]
 	if not unfamiliar_mode.is_empty():
@@ -872,7 +935,7 @@ func visitor_motion(key:String,time_in_view:float) -> Dictionary:
 	var crossed:bool=t>.05 and t<.94 and distance<.18
 	return {"visible":true,"actor_key":"visitor","effect":"shared_space_interrupted" if crossed else "shared_space_remained_clear","offset_m":distance}
 func tick_cart()->bool:
-	if autonomous_layout:return false
+	if autonomous_layout or os_free:return false
 	if not approach or not open_layout:return false
 	var real_ms:=Time.get_unix_time_from_system()*1000.
 	var millisper:=float(ledger.beat_ms)
@@ -1067,7 +1130,16 @@ func _process(raw_dt:float) -> void:
 					"observed_approach_m_s":.58 if open_approach and k=="passing_fixture" else 0.,
 					"identity":config.get("identity",(unfamiliar_actor_name if not unfamiliar_mode.is_empty() else "visit-avatar-A") if k=="visitor" else null),
 					"meaning_unknown":bool(config.get("meaning_unknown",str(k).begins_with("unlabeled_"))) or (k==DETAIL_ITEM and not unfamiliar_mode.is_empty())})
-				if k==DETAIL_ITEM:
+				if os_free and k in [DETAIL_ITEM,"visitor"]:
+					var relative:=p0-avatar.position
+					var range_horizontal:=Vector2(relative.x,relative.z).length()
+					percepts[-1]["distance"]=range_horizontal
+					percepts[-1]["detail"]="legible" if range_horizontal<=.68 else "distant"
+					# There is open floor to move on; no route or waypoint is supplied.
+					percepts[-1]["route_observed"]="clear" if range_horizontal>.68 else "unverified"
+					if k=="visitor" and step%12<4:
+						percepts[-1]["public_call"]="AKARI、こっちに来られる？"
+				elif k==DETAIL_ITEM:
 					percepts[-1]["detail"]="legible" if approach.detail_at(p0) else "distant"
 					percepts[-1]["route_observed"]="clear" if aisle_clear(false) else "blocked"
 					if not scope_mode.is_empty() and not scope_mode.ends_with("withdrawn"):
@@ -1083,6 +1155,7 @@ func _process(raw_dt:float) -> void:
 			cart_notice_ms=Time.get_ticks_msec()
 		var payload:Dictionary={"step":step,"place":place,"visible":percepts,"cue":null}
 		if open_layout:payload["world_beat"]=world_beat
+		if os_free:payload["free_body"]={"heading":avatar.rotation.y}
 		write("seen",payload)
 		phase=1
 		timer=0.
@@ -1122,7 +1195,11 @@ func _process(raw_dt:float) -> void:
 				coupled_start_z=avatar.position.z
 				coupled_previous_z=avatar.position.z
 				coupled_motion_enabled=received.intent=="approach" and received.object==DETAIL_ITEM
-			if approach and not withdrawal.moving and received.intent=="approach" and received.object==DETAIL_ITEM:
+			if os_free and received.has("free_stride") and objects.has(received.object):
+				var diff:Vector3=objects[received.object]-avatar.position
+				free_start_range=Vector2(diff.x,diff.z).length()
+				free_motor.begin(float(received.free_stride.turn),float(received.free_stride.length))
+			if not os_free and approach and not withdrawal.moving and received.intent=="approach" and received.object==DETAIL_ITEM:
 				approach.begin(objects[DETAIL_ITEM],motor_on and body_on)
 				approach_trace=[]
 				approach_t=0.
@@ -1167,7 +1244,8 @@ func _process(raw_dt:float) -> void:
 			voice.end("interrupted")
 			mailbox.erase("speech_stop")
 		voice.tick(raw_dt)
-		var approaching:bool=approach!=null and received.intent=="approach" and target==DETAIL_ITEM
+		var approaching:bool=not os_free and approach!=null and received.intent=="approach" and target==DETAIL_ITEM
+		var attempting_free:bool=os_free and received.has("free_stride") and objects.has(target)
 		var tracking:bool=target==CART and received.intent in ["cart_avoid","cart_watch"]
 		if coupled_rehearsal:
 			# The visitor crosses actual geometry, slowing if the avatar closes in.
@@ -1295,6 +1373,7 @@ func _process(raw_dt:float) -> void:
 		if available:
 			var v:Vector3=objects[look_target]-(rig.to_global(p("head")) if tracking else avatar.position)
 			requested=atan2(v.x,v.z)
+			if os_free:requested=wrapf(requested-avatar.rotation.y,-PI,PI)
 		var pitch:=0.
 		if available:
 			var v:Vector3=objects[look_target]-rig.to_global(p("head"))
@@ -1454,6 +1533,8 @@ func _process(raw_dt:float) -> void:
 			rotate_from_neutral("head",nod-.33*pitch*quality-.06*attention*rise,aim_head*.28,.04*openness*rise)
 			rig.set_bone_pose_rotation(indices["chest"],chest_before*Quaternion(Vector3.RIGHT,-.094*openness*follow))
 		advance_withdrawal(dt)
+		if attempting_free and free_motor.phase!=0:
+			free_motor.update(dt,motor_on and body_on,free_clearance)
 		var transfer_key:="target:"+str(received.id)+":"+str(available)
 		if hold:transfer_key="protect:"+str(received.id)
 		if withdrawal and withdrawal.moving:transfer_key="withdraw:"+str(received.id)
@@ -1516,7 +1597,7 @@ func _process(raw_dt:float) -> void:
 			regular_done=(timer>22. or (coupled_done_seq>=coupled_seq and coupled_crossing>=1. and timer>replan_received+.75 and approach.detail_at(objects[DETAIL_ITEM]) and not approach.moving))
 		if partner_active and replan_sent>=0.:
 			regular_done=regular_done and not partner_fate.is_empty() and timer>=partner_mark+.68
-		if (track_done or regular_done) and not voice.active() and (not driving_forward or not approach.moving) and (not withdrawal or not withdrawal.moving) and (not scope_back or not scope_back.moving):
+		if (track_done or regular_done) and (not attempting_free or free_motor.phase==0) and not voice.active() and (not driving_forward or not approach.moving) and (not withdrawal or not withdrawal.moving) and (not scope_back or not scope_back.moving):
 			var status:="idle"
 			if target!="":
 				status="occluded" if not available else ("observed" if absf(yaw-requested)<.18 else "not_aligned")
@@ -1535,6 +1616,21 @@ func _process(raw_dt:float) -> void:
 				info.text+="\n\n"+("\n".join(spoken_lines))
 			if (not motor_on or not body_on) and target!="":status="not_aligned"
 			var locomotion:Dictionary={}
+			var free_readback:Dictionary={}
+			if attempting_free:
+				free_readback=free_motor.result.duplicate()
+				var current:Vector3=objects[target]-avatar.position
+				var range_horizontal:=Vector2(current.x,current.z).length()
+				free_readback["progress"]=free_start_range-range_horizontal
+				if free_readback.result=="stepped" and range_horizontal<=.67:free_readback.result="arrived"
+				status={"stepped":"stepped","arrived":"approached","blocked":"path_interrupted","body_unavailable":"body_unavailable"}[free_readback.result]
+				if view_only:
+					free_latest={"id":received.id,"step":step}
+					free_critique.disabled=false
+					info.text+="\n身体の移動 X/Z：%.2f / %.2f m" % [float(free_readback.get("translation",[0.,0.])[0]),float(free_readback.get("translation",[0.,0.])[1])]
+			elif os_free:
+				free_latest={}
+				if view_only:free_critique.disabled=true
 			if approaching or (coupled_rehearsal and coupled_motion_enabled):
 				locomotion=scope_forward_readback.duplicate(true) if not scope_forward_readback.is_empty() else approach.finish(objects[DETAIL_ITEM])
 				status=str(locomotion.result)
@@ -1610,7 +1706,7 @@ func _process(raw_dt:float) -> void:
 				"settled":(scope_back.driver.stationary() if scope_back and scope_back.driver else (not approach.moving)),
 				"guard_intervened":scope_guard,"body_revision":action}
 			if coupled_rehearsal:seen_revision["same_scene"]=coupled_history.duplicate(true)
-			write("finish",{"body_feedback":body_feedback_rows.duplicate(true),"scope_outcome":scope_outcome,"unfamiliar_outcome":unfamiliar_outcome,"partner_outcome":partner_outcome,"revision_readback":seen_revision,"motor":physical,"locomotion":locomotion,"reflex":reflex.duplicate(true),"cart_gaze":gaze,"step":step,"id":received.id,"object":target,"world_status":status,
+			write("finish",{"free_motion":free_readback,"body_feedback":body_feedback_rows.duplicate(true),"scope_outcome":scope_outcome,"unfamiliar_outcome":unfamiliar_outcome,"partner_outcome":partner_outcome,"revision_readback":seen_revision,"motor":physical,"locomotion":locomotion,"reflex":reflex.duplicate(true),"cart_gaze":gaze,"step":step,"id":received.id,"object":target,"world_status":status,
 				"head_yaw":yaw,"first_yaw":first_yaw,"peak_yaw":peak_yaw,"peak_pitch":peak_pitch,"requested_yaw":requested,
 				"practice_readback":practice_meter.snapshot(),"pose_seam":seam_stats.duplicate(true),"pose_transition_enabled":pose_transition_enabled,
 				"social_peak_rad":social_peak,"character_talk":character_talk_result(),"fact_receipts":fact_receipts,"speech_playback":voice.result.duplicate(true),"speech_frames":speech_frames.duplicate(true),"witnessed_movement":witness,"hold_observed":hold and peak_pitch>.04,"constraints_ok":min_sleeve_alignment()>.99})
