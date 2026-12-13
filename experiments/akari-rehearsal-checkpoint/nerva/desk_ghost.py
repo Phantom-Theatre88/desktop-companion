@@ -71,6 +71,28 @@ class DeskGhost:
                 db.execute("UPDATE desk_social_clock SET stamp=? WHERE id=1",(now,))
         return now
 
+    def talk_intent(self, content, ident, *, origin):
+        """Receive Brain's words unchanged and choose their delivery."""
+        # The owner has already supplied the interaction; no made-up emotion
+        # or facts in the utterance. Only delivery draws on the same Heart.
+        g=self.ghost
+        rt=g.runtime
+        trace=g.memory.trend(None,"character_text","daily_desk",g._event_wall)
+        caution=.80 if trace and trace["adverse"]>trace["positive"] else 1.
+        return {"id":ident,"origin":origin,"text":content,"expression":{
+            "openness":round(caution*(.18+.44*rt.comfort+.26*rt.mood),3),
+            "attention":round(rt.attention,3)}}
+
+    def talk_outcome(self, talk_id, shown):
+        g=self.ghost
+        now=self.clock()
+        event=SemanticEvent(talk_id+"-result","character_text",now)
+        g.record(event,g.heart.snapshot(),situation="daily_desk",
+                 outcome="positive" if shown else "adverse",
+                 facts="displayed" if shown else "display_unconfirmed")
+        g.checkpoint(at_ms=now)
+        return {"display":"shown" if shown else "unconfirmed"}
+
     def spoke(self, now):
         rt=self.ghost.runtime
         rt.social=clamp01(rt.social-.13)

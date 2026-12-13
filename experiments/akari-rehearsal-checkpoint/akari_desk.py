@@ -54,6 +54,7 @@ class Partner:
         self.social.init()
         self._partner_seen_at=None
         self._social_attempt=0
+        self.last_character_talk=None
 
     def call(self, packet):
         prompt=(
@@ -157,6 +158,7 @@ class Partner:
                 try:
                     choice=self.call({"project":project,"owner":message,"recent":history,"draft_requested":draft_requested,
                                       "last_unsolicited_question":last_note[0][:280] if last_note else None,
+                                      "last_character_talk":self.last_character_talk,
                                       "previous_draft_request":previous_draft,
                                       "heart":{"mood":round(heart.mood,2),"comfort":round(heart.comfort,2)},
                                       "interaction":social,"project_lock":lock,
@@ -499,7 +501,7 @@ def read_input(desk, project):
     raise EOFError
 
 
-def handle_input(akari,project,text):
+def handle_input(akari,project,text,present=None):
     if text.startswith(":project "):
         name=text.partition(" ")[2].strip()
         with Inbox(akari.folder) as box:
@@ -519,7 +521,11 @@ def handle_input(akari,project,text):
         r=akari.turn(project,text[7:].strip() if wants_draft else text,
                      lambda op,name:print(f"  {progress_label(op)} {clean(name)}",flush=True),
                      draft_requested=wants_draft)
-        print("AKARI > "+r["text"]+"\n"+show_status(r["state"])+" ｜ 応答番号: "+r["id"],flush=True)
+        if present is not None:
+            present(r)
+            print(show_status(r["state"])+" ｜ 応答番号: "+r["id"],flush=True)
+        else:
+            print("AKARI > "+r["text"]+"\n"+show_status(r["state"])+" ｜ 応答番号: "+r["id"],flush=True)
     return project
 
 

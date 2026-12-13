@@ -174,9 +174,20 @@ python3 run_akari_independent.py --project '舞台' --godot /Applications/Godot.
 `akari_desk.py` を同じデータ先で並行起動する必要はない。
 `--project` で音声は使わない。テキストで依頼・対話し、
 身体に競合する目的がないときは、Ghostの自発発話の内面をもとに
-Godot側で視線・頭・胸を連動させる。発話本文をGodotには渡さない。
+Godot側で視線・頭・胸を連動させる。
 稼働中の `status.json` の `daily_body_expressed` は測定できた身体結果
 （true / false / 今回対象外なら null）。身体で観測された結果を同じ
 Ghostに返すが、Kimがどんな気持ちだったかは推測しない。
 仮義体での経路確認であり、正式AKARIの外観、全身の自然さ、
 実モデルと日常を過ごした結果の学習を合格とするものではない。
+
+#### AKARI OS の発話経路（テキスト）
+
+`--project` の通常応答も自発発話も、言葉はターミナルに直出ししない。
+Brainの文面をGhostが受け取り、事実を書き変えずに伝え方を決める。
+NERVAがその意図をローカルのCharacterへ渡し、Characterが画面の下部に
+表示する。Characterは画面に設定された文面から照合値を読み戻し、
+その結果をNERVA経由でGhostへ返す。Brainには次の対話で表示成否のみを
+渡せる。表示に失敗しても、相手が読んだとみなさず、端末で代読しない。
+端末は依頼・結果番号・進行の確認に使う。音声・発声時の口パクは無効。
+`akari_desk.py` 単独は診断用で、AKARI OS の完成経路ではない。

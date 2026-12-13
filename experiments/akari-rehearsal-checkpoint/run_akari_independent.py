@@ -20,6 +20,7 @@ from brain_boundary import expression_style
 from nerva.conversation import Inbox
 from akari_desk import Partner, handle_input, DESK_CONTEXT_TOKENS
 from nerva.notion_memory import MemoryUnavailable
+from nerva import talk as nerva_talk
 from ghost_core import SemanticEvent
 from nerva.work_voice import prepare_next, clear_interrupted, finish, observed
 from character_port import CharacterPort
@@ -188,16 +189,6 @@ def daily_body_result(ghost, command, result):
     return outcome=='positive'
 
 
-def daily_expression(intent, ghost):
-    # A continuous request from the same Heart snapshot that initiated speech.
-    # Calibrated at the safe upper-body layer, not a clip or personality LOCK.
-    h=intent['heart']
-    evidence=ghost.memory.trend(None,'own_social_expression','daily_desk',ghost._event_wall)
-    caution=.75 if evidence and evidence['adverse']>evidence['positive'] else 1.
-    return {'openness':round(caution*(.18+.44*h['comfort']+.26*h['mood']),3),
-            'attention':h['attention']}
-
-
 async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_factory=None,
               *, desk_project=None, desk_stream=None):
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -228,18 +219,19 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
             with brain_factory(folder/'local-brain.log',**brain_options) as brain:
                 desk=Partner(folder,brain,ghost) if desk_project else None
                 input_waiting=lambda:bool(stream is not None and select.select([stream],[],[],0)[0])
+                queued=[]
                 if desk:
                     with Inbox(folder) as box:box.history(desk_project)
                     print(f"AKARI ｜ {desk_project} ｜ 同じGhostで身体とテキストが起動。",flush=True)
                 async with CharacterPort(ipc) as port, _Body(godot, headless, ipc, world) as app:
                     while not stop.is_set() and not (folder/'STOP').exists() and (not cycles or step < cycles):
-                        if desk and input_waiting():
+                        if desk and not queued and input_waiting():
                             entry=stream.readline()
                             if entry=="":
                                 stream=None
                             elif entry.strip():
                                 try:
-                                    desk_project=handle_input(desk,desk_project,entry.strip())
+                                    desk_project=handle_input(desk,desk_project,entry.strip(),present=queued.append)
                                 except (ValueError,MemoryUnavailable) as error:
                                     print(f"AKARI > {error}",flush=True)
                         intake = await asyncio.to_thread(inbox_step, folder, brain)
@@ -254,10 +246,22 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                             break
                         presentation = None
                         unsolicited = None
-                        if desk and command['intent']=='wait' and not command['object']:
+                        is_safe_talk=command['intent'] not in ('protective_hold','cart_avoid','cart_watch')
+                        if desk and is_safe_talk and not queued and command['intent']=='wait' and not command['object']:
                             unsolicited=desk.initiate(input_waiting,defer=True)
-                            if unsolicited:
-                                command={**command,'social_expression':daily_expression(unsolicited[1],ghost)}
+                        if desk and is_safe_talk and (queued or unsolicited):
+                            words=queued.pop(0)["text"] if queued else unsolicited[0]
+                            act=desk.social.talk_intent(words,command['id']+'-talk',
+                                                       origin='initiative' if unsolicited else 'reply')
+                            try:
+                                encoded=nerva_talk.pack(act)
+                            except ValueError as error:
+                                print(f'Character | {error}',flush=True)
+                                unsolicited=None
+                            else:
+                                command={**command,'character_talk':encoded}
+                                if command['intent']=='wait' and not command['object']:
+                                    command['social_expression']=encoded["expression"]
                         if not desk and (not headless or media_factory is not None):
                             if command['intent'] in ('wait','inspect','acknowledge'):
                                 style = expression_style(ghost.heart.snapshot())
@@ -272,10 +276,16 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                                                      deadline=min(75., max(18., float(duration)+6.)))
                         previous = accept(ghost, result, command)
                         body_expressed=None
-                        if unsolicited and not (folder/'STOP').exists():
-                            body_expressed=daily_body_result(ghost,command,result)
-                            desk.finish_initiative()
-                            print("AKARI > "+unsolicited[0],flush=True)
+                        if "character_talk" in command:
+                            displayed=nerva_talk.shown(command,result)
+                            if command.get("social_expression"):
+                                body_expressed=daily_body_result(ghost,command,result)
+                            desk.last_character_talk=desk.social.talk_outcome(command['character_talk']['id'],displayed)
+                            if unsolicited and displayed:
+                                desk.finish_initiative()
+                            # Terminal is a diagnostic and an input channel, not
+                            # a fallback output pretending the Character spoke.
+                            print("Character | "+("テキスト表示確認" if displayed else "テキスト表示未確認"),flush=True)
                         if presentation:
                             rid, packet, media, expected = presentation
                             voice_status = observed(result,packet,expected,media)

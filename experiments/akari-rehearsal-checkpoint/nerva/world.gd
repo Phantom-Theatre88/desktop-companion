@@ -412,6 +412,55 @@ var open_layout:=false
 var autonomous_layout:=false
 var open_quiet:=false
 var open_approach:=false
+var character_talk_text:RichTextLabel
+var character_talk_id:=""
+var character_talk_frame:=-1
+
+func begin_character_talk(packet:Dictionary) -> void:
+	character_talk_id=""
+	if packet.get("mode","")!="text" or not body_on:
+		return
+	var line:=str(packet.get("text",""))
+	var ident:=str(packet.get("id",""))
+	if line.strip_edges().is_empty() or line.length()>16000 or ident.is_empty():
+		return
+	if character_talk_text==null:
+		var layer:=CanvasLayer.new()
+		layer.layer=8
+		add_child(layer)
+		var frame:=PanelContainer.new()
+		layer.add_child(frame)
+		frame.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
+		frame.offset_left=22.
+		frame.offset_right=-22.
+		frame.offset_bottom=-20.
+		frame.offset_top=-165.
+		var style:=StyleBoxFlat.new()
+		style.bg_color=Color("#151c2a")
+		style.content_margin_left=15.
+		style.content_margin_right=15.
+		style.content_margin_top=11.
+		style.content_margin_bottom=10.
+		frame.add_theme_stylebox_override("panel",style)
+		character_talk_text=RichTextLabel.new()
+		character_talk_text.bbcode_enabled=false
+		character_talk_text.scroll_active=true
+		character_talk_text.add_theme_font_size_override("normal_font_size",19)
+		frame.add_child(character_talk_text)
+		if view_only:
+			get_window().title="AKARI OS"
+	character_talk_text.text=line
+	character_talk_text.scroll_to_line(0)
+	character_talk_id=ident
+	character_talk_frame=Engine.get_process_frames()
+
+func character_talk_result() -> Dictionary:
+	if character_talk_id.is_empty() or character_talk_text==null:
+		return {}
+	return {"id":character_talk_id,"text_sha256":character_talk_text.text.sha256_text(),
+		"visible":character_talk_text.is_visible_in_tree() and body_on
+		and Engine.get_process_frames()>character_talk_frame}
+
 func _ready() -> void:
 	var args:=OS.get_cmdline_user_args()
 	if not args.size() in [3,4,5] or not load_body() or not load_constraints():
@@ -1091,6 +1140,7 @@ func _process(raw_dt:float) -> void:
 			first_yaw_done=false
 			gesture_peak=0.
 			social_peak=0.
+			begin_character_talk(received.get("character_talk",{}))
 			captured=0
 			timer=0.
 		elif timer>(125. if autonomous_layout else 12.) and not heart_hud: # Local-model requests have bounded but longer deadlines.
@@ -1551,7 +1601,7 @@ func _process(raw_dt:float) -> void:
 			write("finish",{"body_feedback":body_feedback_rows.duplicate(true),"scope_outcome":scope_outcome,"unfamiliar_outcome":unfamiliar_outcome,"partner_outcome":partner_outcome,"revision_readback":seen_revision,"motor":physical,"locomotion":locomotion,"reflex":reflex.duplicate(true),"cart_gaze":gaze,"step":step,"id":received.id,"object":target,"world_status":status,
 				"head_yaw":yaw,"first_yaw":first_yaw,"peak_yaw":peak_yaw,"peak_pitch":peak_pitch,"requested_yaw":requested,
 				"practice_readback":practice_meter.snapshot(),"pose_seam":seam_stats.duplicate(true),"pose_transition_enabled":pose_transition_enabled,
-				"social_peak_rad":social_peak,"fact_receipts":fact_receipts,"speech_playback":voice.result.duplicate(true),"speech_frames":speech_frames.duplicate(true),"witnessed_movement":witness,"hold_observed":hold and peak_pitch>.04,"constraints_ok":min_sleeve_alignment()>.99})
+				"social_peak_rad":social_peak,"character_talk":character_talk_result(),"fact_receipts":fact_receipts,"speech_playback":voice.result.duplicate(true),"speech_frames":speech_frames.duplicate(true),"witnessed_movement":witness,"hold_observed":hold and peak_pitch>.04,"constraints_ok":min_sleeve_alignment()>.99})
 			seam_stats.clear()
 			phase=3
 			timer=0.

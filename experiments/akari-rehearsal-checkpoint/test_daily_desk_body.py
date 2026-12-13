@@ -2,6 +2,7 @@
 import asyncio
 from contextlib import redirect_stdout, closing
 import io
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ from unittest.mock import patch
 
 from akari_desk import Partner
 from nerva.conversation import Inbox
+from nerva import talk
 from run_akari_independent import IndependentGhost, daily_body_result, run
 from test_akari_independent import BrainDouble
 
@@ -27,6 +29,18 @@ class DailyDeskBody(unittest.TestCase):
                 self.assertTrue(daily_body_result(ghost,command,{**ack,"id":command["id"]}))
                 history=ghost.memory.trend(None,"own_social_expression","daily_desk",10**14)
                 self.assertEqual(history["count"],1)
+
+    def test_talk_receipt_checks_viewport_result_not_send(self):
+        original="[b]根拠の文言[/b]\n15時"
+        packed=talk.pack({"text":original,"id":"test-talk","expression":{"openness":.21,"attention":.5}})
+        self.assertEqual(packed["text"],original)
+        cmd={"id":"turn","step":3,"character_talk":packed}
+        good={"id":"turn","step":3,"constraints_ok":True,"character_talk":{
+            "id":"test-talk","visible":True,"text_sha256":sha256(original.encode()).hexdigest()}}
+        self.assertTrue(talk.shown(cmd,good))
+        self.assertFalse(talk.shown(cmd,{**good,"step":4}))
+        for alter in ({"visible":False},{"id":"stale"},{"text_sha256":"wrong"}):
+            self.assertFalse(talk.shown(cmd,{**good,"character_talk":{**good["character_talk"],**alter}}))
 
     @unittest.skipUnless(os.environ.get("AKARI_TEST_GODOT") and
        (Path(__file__).parent/"assets"/"pixiv-baseline.vrm").is_file(),"requires Godot and avatar")
@@ -62,12 +76,16 @@ class DailyDeskBody(unittest.TestCase):
                  patch.object(IndependentGhost,"pick",stationary):
                 self.assertEqual(asyncio.run(run(folder,os.environ["AKARI_TEST_GODOT"],True,2,
                     TextBrain,desk_project="舞台",desk_stream=stream)),2)
-            self.assertIn("AKARI > おかえり。",output.getvalue())
-            self.assertIn("AKARI > ねえ、少し話したいな。",output.getvalue())
+            self.assertNotIn("おかえり。",output.getvalue())
+            self.assertNotIn("ねえ、少し話したいな。",output.getvalue())
+            self.assertEqual(output.getvalue().count("Character | テキスト表示確認"),2)
             ghost=IndependentGhost(folder/"ghost.sqlite3")
             with closing(ghost.memory):
                 result=ghost.memory.trend(None,"own_social_expression","daily_desk",ghost._wall)
                 self.assertIsNotNone(result)
-                self.assertEqual(result["count"],1)
+                self.assertEqual(result["count"],2)
+                displayed=ghost.memory.trend(None,"character_text","daily_desk",ghost._wall)
+                self.assertEqual(displayed["count"],2)
+                self.assertGreater(displayed["positive"],1.9)
                 self.assertGreater(result["positive"],.9)
                 self.assertLess(ghost.runtime.social,.83)
