@@ -383,7 +383,7 @@ class Partner:
                 return statement
         return None
 
-    def initiate(self, input_waiting=lambda:False):
+    def initiate(self, input_waiting=lambda:False, *, defer=False):
         """Ghost-originated local conversation, independent of project/files."""
         if (self.folder/"STOP").exists() or input_waiting():
             return None
@@ -402,13 +402,18 @@ class Partner:
         if (choice["op"]!="answer" or choice["file"] or choice["field"] or not 1<=len(message)<=95
                 or (self.folder/"STOP").exists() or input_waiting()):
             return None
+        if defer:
+            return message,intent
+        self.finish_initiative()
+        return message
+
+    def finish_initiative(self):
         # Persist pacing; neither private project data nor the utterance itself
         # become Ghost's personal history in this path.
         now=self.social.clock()
-        with db:
+        with self.ghost.memory.db as db:
             db.execute("UPDATE desk_social_clock SET last_spoke=? WHERE id=1",(now,))
         self.social.spoke(now)
-        return message
 
     def experience(self):
         db=self.ghost.memory.db
@@ -494,6 +499,30 @@ def read_input(desk, project):
     raise EOFError
 
 
+def handle_input(akari,project,text):
+    if text.startswith(":project "):
+        name=text.partition(" ")[2].strip()
+        with Inbox(akari.folder) as box:
+            box.history(name)
+        print(f"AKARI ｜ {name}",flush=True)
+        return name
+    if text.startswith(":remember "):
+        print("AKARI > Notionに保存しました。 "+akari.remember(project,text[10:].strip()),flush=True)
+    elif text.startswith(":feedback "):
+        parts=text.split()
+        if len(parts)!=3:
+            raise ValueError("例：:feedback <応答番号> corrected")
+        akari.feedback(project,parts[1],parts[2])
+        print("AKARI > 受け取りました。",flush=True)
+    else:
+        wants_draft=text.startswith(":draft ")
+        r=akari.turn(project,text[7:].strip() if wants_draft else text,
+                     lambda op,name:print(f"  {progress_label(op)} {clean(name)}",flush=True),
+                     draft_requested=wants_draft)
+        print("AKARI > "+r["text"]+"\n"+show_status(r["state"])+" ｜ 応答番号: "+r["id"],flush=True)
+    return project
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("project")
@@ -517,28 +546,7 @@ def main():
                         text=read_input(akari,project).strip()
                         if not text:continue
                         try:
-                            if text.startswith(":project "):
-                                name=text.partition(" ")[2].strip()
-                                with Inbox(folder) as box:
-                                    box.history(name)
-                                project=name
-                                print(f"AKARI ｜ {project}",flush=True)
-                                continue
-                            if text.startswith(":remember "):
-                                print("AKARI > Notionに保存しました。 "+akari.remember(project,text[10:].strip()),flush=True)
-                                continue
-                            if text.startswith(":feedback "):
-                                parts=text.split()
-                                if len(parts)!=3:
-                                    raise ValueError("例：:feedback <応答番号> corrected")
-                                akari.feedback(project,parts[1],parts[2])
-                                print("AKARI > 受け取りました。",flush=True)
-                                continue
-                            wants_draft=text.startswith(":draft ")
-                            r=akari.turn(project,text[7:].strip() if wants_draft else text,
-                                lambda op,name:print(f"  {progress_label(op)} {clean(name)}",flush=True),
-                                draft_requested=wants_draft)
-                            print("AKARI > "+r["text"]+"\n"+show_status(r["state"])+" ｜ 応答番号: "+r["id"],flush=True)
+                            project=handle_input(akari,project,text)
                         except MemoryUnavailable as e:
                             print(f"AKARI > 保存を確認できません。再送前にNotionを確認してください。 {e}",flush=True)
                         except ValueError as e:

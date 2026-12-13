@@ -161,3 +161,22 @@ Ghostが交流欲求、気分・安心、愛着、注意・眠気と関係の経
 確認の範囲：実Ghost・ローカル保存、端末の待機ループと代替Brainで確認。
 本番ローカル言語モデルの言葉選び、日常のGodot身体との同一Ghostの共有、
 全身での身体表現と身体の経験による次の選択、正式Characterは別途未確認または未統合。
+
+### 同じGhostでテキストと身体を起動
+
+プロジェクトを登録し、Godotと表示可能な義体を用意したローカルMacで：
+
+```sh
+python3 run_akari_independent.py --project '舞台' --godot /Applications/Godot.app/Contents/MacOS/Godot
+```
+
+テキストデスクと身体の判断が同一のGhostインスタンスを使う。別の
+`akari_desk.py` を同じデータ先で並行起動する必要はない。
+`--project` で音声は使わない。テキストで依頼・対話し、
+身体に競合する目的がないときは、Ghostの自発発話の内面をもとに
+Godot側で視線・頭・胸を連動させる。発話本文をGodotには渡さない。
+稼働中の `status.json` の `daily_body_expressed` は測定できた身体結果
+（true / false / 今回対象外なら null）。身体で観測された結果を同じ
+Ghostに返すが、Kimがどんな気持ちだったかは推測しない。
+仮義体での経路確認であり、正式AKARIの外観、全身の自然さ、
+実モデルと日常を過ごした結果の学習を合格とするものではない。

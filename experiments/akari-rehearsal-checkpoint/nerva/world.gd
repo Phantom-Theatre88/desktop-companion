@@ -396,6 +396,7 @@ var aim_torso:=0.
 var body_clock:=0.
 var rest_weight:=0.
 var gesture_peak:=0.
+var social_peak:=0.
 var trial_count:=5
 var world_layout:=""
 var view_only:=false
@@ -1089,6 +1090,7 @@ func _process(raw_dt:float) -> void:
 			first_yaw=0.
 			first_yaw_done=false
 			gesture_peak=0.
+			social_peak=0.
 			captured=0
 			timer=0.
 		elif timer>(125. if autonomous_layout else 12.) and not heart_hud: # Local-model requests have bounded but longer deadlines.
@@ -1375,6 +1377,20 @@ func _process(raw_dt:float) -> void:
 			without_style=rig.get_bone_pose_rotation(indices["head"])
 			rotate_from_neutral("head",nod-.33*pitch*quality,aim_head*.28,gesture_tilt)
 			gesture_peak=maxf(gesture_peak,without_style.angle_to(rig.get_bone_pose_rotation(indices["head"])))
+		var social:Dictionary=received.get("social_expression",{})
+		var chest_before:Quaternion=rig.get_bone_pose_rotation(indices["chest"])
+		var social_on:bool=not social.is_empty() and motor_on and body_on and not new_cart_notice() and str(received.intent)=="wait"
+		if social_on:
+			var openness:=clampf(float(social.get("openness",0.)),0.,1.)
+			var attention:=clampf(float(social.get("attention",0.)),0.,1.)
+			var rise:=smoothstep(.07,.32,timer)*(1.-smoothstep(.54,.88,timer))
+			var follow:=smoothstep(.14,.42,timer)*(1.-smoothstep(.64,.95,timer))
+			# Eye/neck orientation leads the torso. Nothing is tied to a word,
+			# sound frame or animation clip. Text-only means the jaw stays at rest.
+			rotate_from_neutral("leftEye",eye_pitch-.025*attention*rise,aim_eye*.24,0.)
+			rotate_from_neutral("rightEye",eye_pitch-.025*attention*rise,aim_eye*.24,0.)
+			rotate_from_neutral("head",nod-.33*pitch*quality-.06*attention*rise,aim_head*.28,.04*openness*rise)
+			rig.set_bone_pose_rotation(indices["chest"],chest_before*Quaternion(Vector3.RIGHT,-.094*openness*follow))
 		advance_withdrawal(dt)
 		var transfer_key:="target:"+str(received.id)+":"+str(available)
 		if hold:transfer_key="protect:"+str(received.id)
@@ -1383,6 +1399,8 @@ func _process(raw_dt:float) -> void:
 		elif driving_forward and approach.moving:transfer_key="gait:"+str(received.id)+":"+str(available)
 		apply_pose_transition(dt,transfer_key)
 		apply_constraints()
+		if social_on:
+			social_peak=maxf(social_peak,chest_before.angle_to(rig.get_bone_pose_rotation(indices["chest"])))
 		practice_meter.observe(dt)
 		var head_now:=rig.get_bone_global_pose(indices["head"]).basis.get_rotation_quaternion()
 		var actual_vec:Vector3=(head_now*rest_world.inverse())*Vector3.FORWARD
@@ -1533,7 +1551,7 @@ func _process(raw_dt:float) -> void:
 			write("finish",{"body_feedback":body_feedback_rows.duplicate(true),"scope_outcome":scope_outcome,"unfamiliar_outcome":unfamiliar_outcome,"partner_outcome":partner_outcome,"revision_readback":seen_revision,"motor":physical,"locomotion":locomotion,"reflex":reflex.duplicate(true),"cart_gaze":gaze,"step":step,"id":received.id,"object":target,"world_status":status,
 				"head_yaw":yaw,"first_yaw":first_yaw,"peak_yaw":peak_yaw,"peak_pitch":peak_pitch,"requested_yaw":requested,
 				"practice_readback":practice_meter.snapshot(),"pose_seam":seam_stats.duplicate(true),"pose_transition_enabled":pose_transition_enabled,
-				"fact_receipts":fact_receipts,"speech_playback":voice.result.duplicate(true),"speech_frames":speech_frames.duplicate(true),"witnessed_movement":witness,"hold_observed":hold and peak_pitch>.04,"constraints_ok":min_sleeve_alignment()>.99})
+				"social_peak_rad":social_peak,"fact_receipts":fact_receipts,"speech_playback":voice.result.duplicate(true),"speech_frames":speech_frames.duplicate(true),"witnessed_movement":witness,"hold_observed":hold and peak_pitch>.04,"constraints_ok":min_sleeve_alignment()>.99})
 			seam_stats.clear()
 			phase=3
 			timer=0.

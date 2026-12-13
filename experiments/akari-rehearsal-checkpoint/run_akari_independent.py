@@ -3,6 +3,8 @@ import argparse
 import asyncio
 import fcntl
 import json
+import math
+import select
 import os
 from pathlib import Path
 import secrets
@@ -16,6 +18,9 @@ sys.path[:0] = [str(ROOT / 'nerva'), str(ROOT / 'Ghost-Memory-Lab')]
 from brain_thought_local import BrainEngine
 from brain_boundary import expression_style
 from nerva.conversation import Inbox
+from akari_desk import Partner, handle_input, DESK_CONTEXT_TOKENS
+from nerva.notion_memory import MemoryUnavailable
+from ghost_core import SemanticEvent
 from nerva.work_voice import prepare_next, clear_interrupted, finish, observed
 from character_port import CharacterPort
 from embodied_ghost import EmbodiedGhost
@@ -165,7 +170,36 @@ async def work_only(folder):
     for sig in (signal.SIGINT,signal.SIGTERM):loop.add_signal_handler(sig,stop.set)
     await work_loop(folder,stop)
 
-async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_factory=None):
+def daily_body_result(ghost, command, result):
+    """Physical readback only. The avatar motion is not evidence of Kim's response."""
+    if (not command.get('social_expression') or result.get('id')!=command['id']
+            or result.get('step')!=command['step'] or result.get('constraints_ok') is not True):
+        return False
+    measured=result.get('social_peak_rad')
+    if type(measured) not in (int,float) or not math.isfinite(measured) or not 0<=measured<=.5:
+        return False
+    at=max(wall_ms(),ghost._event_wall)
+    outcome='positive' if measured>=.01 else 'adverse'
+    event=SemanticEvent(command['id']+'-social-body','own_social_expression',at)
+    if ghost.memory.db.execute('SELECT 1 FROM accepted WHERE event_id=?',(event.event_id,)).fetchone():
+        return False
+    ghost.record(event,ghost.heart.snapshot(),situation='daily_desk',outcome=outcome,
+                 facts='movement_measured' if outcome=='positive' else 'movement_not_measured')
+    return outcome=='positive'
+
+
+def daily_expression(intent, ghost):
+    # A continuous request from the same Heart snapshot that initiated speech.
+    # Calibrated at the safe upper-body layer, not a clip or personality LOCK.
+    h=intent['heart']
+    evidence=ghost.memory.trend(None,'own_social_expression','daily_desk',ghost._event_wall)
+    caution=.75 if evidence and evidence['adverse']>evidence['positive'] else 1.
+    return {'openness':round(caution*(.18+.44*h['comfort']+.26*h['mood']),3),
+            'attention':h['attention']}
+
+
+async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_factory=None,
+              *, desk_project=None, desk_stream=None):
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -184,14 +218,30 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
         step = 0
         status = 'failed'
         work=asyncio.create_task(work_loop(folder,stop))
+        stream=sys.stdin if desk_stream is None else desk_stream
         try:
             previous = ghost.last_body  # Context only; the old motor command is never replayed.
             ipc = folder/('character-' + token)
             ipc.mkdir(mode=0o700)
             world = open_world(folder/'environment')
-            with brain_factory(folder/'local-brain.log') as brain:
+            brain_options={'context_tokens':DESK_CONTEXT_TOKENS} if desk_project and brain_factory is BrainEngine else {}
+            with brain_factory(folder/'local-brain.log',**brain_options) as brain:
+                desk=Partner(folder,brain,ghost) if desk_project else None
+                input_waiting=lambda:bool(stream is not None and select.select([stream],[],[],0)[0])
+                if desk:
+                    with Inbox(folder) as box:box.history(desk_project)
+                    print(f"AKARI ｜ {desk_project} ｜ 同じGhostで身体とテキストが起動。",flush=True)
                 async with CharacterPort(ipc) as port, _Body(godot, headless, ipc, world) as app:
                     while not stop.is_set() and not (folder/'STOP').exists() and (not cycles or step < cycles):
+                        if desk and input_waiting():
+                            entry=stream.readline()
+                            if entry=="":
+                                stream=None
+                            elif entry.strip():
+                                try:
+                                    desk_project=handle_input(desk,desk_project,entry.strip())
+                                except (ValueError,MemoryUnavailable) as error:
+                                    print(f"AKARI > {error}",flush=True)
                         intake = await asyncio.to_thread(inbox_step, folder, brain)
                         if intake: print(f'Brain | {intake}', flush=True)
                         if stop.is_set() or (folder/'STOP').exists(): break
@@ -203,7 +253,12 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                         if stop.is_set() or (folder/'STOP').exists():
                             break
                         presentation = None
-                        if not headless or media_factory is not None:
+                        unsolicited = None
+                        if desk and command['intent']=='wait' and not command['object']:
+                            unsolicited=desk.initiate(input_waiting,defer=True)
+                            if unsolicited:
+                                command={**command,'social_expression':daily_expression(unsolicited[1],ghost)}
+                        if not desk and (not headless or media_factory is not None):
                             if command['intent'] in ('wait','inspect','acknowledge'):
                                 style = expression_style(ghost.heart.snapshot())
                                 presentation = await asyncio.to_thread(voice_step,folder,ipc,style,media_factory)
@@ -216,6 +271,11 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                         result = await port.incoming(app, 'finish', lambda r:r.get('id')==command['id'],
                                                      deadline=min(75., max(18., float(duration)+6.)))
                         previous = accept(ghost, result, command)
+                        body_expressed=None
+                        if unsolicited and not (folder/'STOP').exists():
+                            body_expressed=daily_body_result(ghost,command,result)
+                            desk.finish_initiative()
+                            print("AKARI > "+unsolicited[0],flush=True)
                         if presentation:
                             rid, packet, media, expected = presentation
                             voice_status = observed(result,packet,expected,media)
@@ -226,7 +286,8 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                         step += 1
                         dump(folder/'status.json', {'state':'running','run':token,'verified_results':step,
                              'last_intent':command['intent'],'last_result':previous['world_status'],
-                             'purpose':command.get('purpose'),'choice_source':command.get('choice_source')})
+                             'purpose':command.get('purpose'),'choice_source':command.get('choice_source'),
+                             'daily_body_expressed':body_expressed})
                         print(f'{step} | Ghost: {command["intent"]} | NERVA: {previous["world_status"]}', flush=True)
             status = 'stopped'
         finally:
@@ -269,12 +330,14 @@ def main():
     p.add_argument('--godot', default=os.environ.get('AKARI_GODOT', shutil.which('godot') or
                                                      '/Applications/Godot.app/Contents/MacOS/Godot'))
     p.add_argument('--headless', action='store_true')
+    p.add_argument('--project',help='use the same local Ghost for the named text desk and body; audio off')
     p.add_argument('--work-only', action='store_true', help='process approved local file work without a model or character')
     p.add_argument('--cycles', type=int, default=0, help='limit for verification only; normally runs until stopped')
     a = p.parse_args()
+    if a.work_only and a.project: p.error('--project needs the body runtime')
     if a.cycles < 0: p.error('cycles must be nonnegative')
     folder=a.data_dir.expanduser().resolve()
-    asyncio.run(work_only(folder) if a.work_only else run(folder,a.godot,a.headless,a.cycles))
+    asyncio.run(work_only(folder) if a.work_only else run(folder,a.godot,a.headless,a.cycles,desk_project=a.project))
 
 if __name__ == '__main__':
     main()
