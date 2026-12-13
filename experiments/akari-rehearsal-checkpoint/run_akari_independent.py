@@ -30,7 +30,7 @@ from ghost_goals import Focus
 from self_direction import propose, validate, UNAVAILABLE
 from independent_experience import ExperienceIndex
 from motor_practice import MotorPractice
-from free_practice import FreePractice
+from free_practice import FreePractice, FreeCadence
 from cart_practice import CartPractice
 from rehearsal_conditions import snapshot as heart_snapshot
 from workdesk import WorkDesk
@@ -120,7 +120,13 @@ class IndependentGhost(EmbodiedGhost):
                     or body.get('constraints_ok') is not True
                     or free.get('result') not in ('stepped','arrived','blocked','body_unavailable')):
                 return False
+            distance=free.get('distance',0.)
+            if type(distance) not in (float,int) or not math.isfinite(distance) or not 0.<=distance<=.40:
+                return False
             if free['result']=='arrived':
+                if distance>.025 and free.get('footfalls',0)>=1:
+                    self.outcome_affect('approached',{'distance_advanced_m':distance})
+                    self.heart.observe(HeartSnapshot(self.runtime.mood,self.runtime.comfort,self.runtime.elapsed_ms))
                 if self.focus:self.focus.purpose='inspect'
                 self.runtime.last_meaningful_ms=self.runtime.elapsed_ms
             elif free['result']=='blocked':
@@ -270,12 +276,14 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                 async with CharacterPort(ipc) as port, _Body(godot, headless, ipc, world, rehearsal=rehearsal,free_body=free_body) as app:
                     heart_seq=0
                     last_free=None
-                    def take_critique():
+                    free_cadence=FreeCadence()
+                    async def take_critique():
                         if not free_practice or last_free is None:return
                         packet=port.received.pop('critique',None)
                         if (packet and packet.get('text')=='おかしい'
                                 and packet.get('id')==last_free[0] and packet.get('step')==last_free[1]
                                 and free_practice.critique(last_free[0])):
+                            await port.send('critique_ack',{'id':last_free[0],'step':last_free[1]})
                             print('ダメ出し：おかしい（動きの指定なし）',flush=True)
                     async def show_heart(kind, extra):
                         nonlocal heart_seq
@@ -296,16 +304,17 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                         intake = await asyncio.to_thread(inbox_step, folder, brain)
                         if intake: print(f'Brain | {intake}', flush=True)
                         if stop.is_set() or (folder/'STOP').exists(): break
-                        raw = await port.incoming(app, 'seen', lambda d:d.get('step')==step, deadline=10)
+                        raw = await port.incoming(app, 'seen', lambda d:d.get('step')==step, deadline=25 if free_body else 10)
                         if raw.get('cue') is not None:
                             raise RuntimeError('Independent runtime rejects directed action cues')
                         seen = observation(raw, step)
                         area={'workroom':'作業室','passage':'通路','storage':'倉庫'}.get(seen['place'],seen['place'])
                         hud={'condition':area,'senses':['vision'] if seen['visible'] else []}
+                        before_heart=heart_snapshot(ghost) if free_body else {}
                         await show_heart('observed',hud)
-                        take_critique()
+                        await take_critique()
                         command = await decide(ghost, brain, seen, previous, f'{token}-{step}')
-                        take_critique()
+                        await take_critique()
                         free_plan=free_practice.choose(seen,command) if free_practice else None
                         if free_plan:
                             command={**command,'free_stride':{k:free_plan[k] for k in ('turn','length')}}
@@ -348,17 +357,22 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                         duration = presentation[2].get('duration',0.) if presentation else 0.
                         result = await port.incoming(app, 'finish', lambda r:r.get('id')==command['id'],
                                                      deadline=min(75., max(18., float(duration)+6.)))
+                        await take_critique()
                         previous = accept(ghost, result, command)
                         motion=result.get('free_motion',{})
                         free_saved=bool(free_plan and free_practice.remember(command['id'],free_plan,motion))
                         if free_saved:
                             last_free=(command['id'],step)
                             print(f'自由稽古 | {seen["place"]} | {motion["result"]} | X/Z 実測 {motion["translation"]} | 歩数 {motion["footfalls"]}',flush=True)
-                        else:
-                            last_free=None
+                        await take_critique()
                         hud['body']=previous['world_status']
                         if (result.get('locomotion') or {}).get('settled') or (result.get('reflex') or {}).get('contact'):
                             hud['senses']=[*hud['senses'],'touch']
+                        if free_body:
+                            now_heart=heart_snapshot(ghost)
+                            changes={k:round((now_heart[k]-before_heart[k])*100,2) for k in before_heart
+                                if k not in ('lived_ms','usual_mood') and abs(now_heart[k]-before_heart[k])>=.0001}
+                            if changes:print(f'Ghost実測 | {step+1} | {previous["world_status"]} | '+json.dumps(changes),flush=True)
                         await show_heart('body_return',hud)
                         learned = scorer.accept(plan,result,command['id']) if plan else None
                         if learned:
@@ -395,6 +409,13 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                                 status_label.get(learned['state'],learned['state']),
                                 learned.get('selected_after','–'))) if learned else (
                                 '自由稽古の実測を保存' if free_saved else 'この動きは学習対象外')
+                            if free_body:
+                                cadence=free_cadence.observe(command['intent'],previous['world_status'])
+                                motor_note=("自由稽古の実測を保存" if free_saved else cadence['label'])
+                                if cadence['change']:
+                                    motor_note+=' ｜ 次の環境へ'
+                                ack['free_stage']=cadence
+                                ack['critique_target']={'id':last_free[0],'step':last_free[1]} if last_free else {}
                             ack['os_rehearsal']={'place':seen['place'],'motor':motor_note}
                         await port.send('ack', ack)
                         step += 1

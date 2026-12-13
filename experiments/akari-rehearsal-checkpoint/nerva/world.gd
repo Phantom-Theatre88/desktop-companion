@@ -78,6 +78,7 @@ func poll_socket()->void:
 			phase=0
 			timer=0.
 			mailbox.clear()
+			free_latest.clear()
 			received.clear()
 		port_url=new_url
 		socket=WebSocketPeer.new()
@@ -415,6 +416,9 @@ const FreeMotor=preload("res://nerva/free_motor.gd")
 var os_free:=false
 var free_motor:RefCounted
 var free_scene:=-1
+var free_next_scene:=0
+var free_scene_start:=0
+var free_pause_until:=0
 var free_wall:MeshInstance3D
 var free_bounds:=Rect2()
 var free_start_range:=0.
@@ -433,22 +437,34 @@ func free_clearance(start:Vector3, between:Vector3, extent:float)->float:
 	return extent
 
 func free_layout()->void:
-	var n:=int(step/12.)
+	var n:=free_next_scene
 	if n==free_scene:return
 	free_scene=n
+	free_scene_start=step
 	avatar.position=Vector3.ZERO
 	avatar.rotation.y=0.
-	var offset:float=[0.,.50,-.42][n%3]
-	var width:float=[.54,.68,.62][n%3]
-	free_bounds=Rect2(offset-width*.5,.64,width,.33)
-	free_wall.position=Vector3(offset,.51,.80)
+	var variant:=n%3
+	var offset:float=[0.,.50,-.42,.78,-.73][n%5]
+	var width:float=[.54,.68,.62,.40][n%4]
+	var depth:float=[.64,.87,.49][int(n/3.)%3]
+	free_bounds=Rect2(offset-width*.5,depth,width,.33)
+	free_wall.position=Vector3(offset,.51,depth+.16)
 	(free_wall.mesh as BoxMesh).size=Vector3(width,1.02,.33)
-	objects["障害物"]=Vector3(offset,.55,.80)
-	objects[DETAIL_ITEM]=Vector3([0.,-.55,.62][n%3],1.18,1.95)
-	objects["visitor"]=Vector3([.10,-.48,.63][n%3],1.15,2.27)
+	objects["障害物"]=Vector3(offset,.55,depth+.16)
+	objects[DETAIL_ITEM]=Vector3([0.,-.55,.62,.82,-.81][(n+int(n/3.))%5],1.18,1.95)
+	objects["visitor"]=Vector3([.10,-.48,.63,-.93,.94][(n+int(n/4.))%5],1.15,[2.27,2.52,1.83][variant])
 	for key in [DETAIL_ITEM,"visitor","障害物"]:
 		if object_markers.has(key):object_markers[key].position=objects[key]
-	open_room=["作業室","搬入口","通路"][n%3]
+	open_room=["作業室","搬入口","通路"][variant]
+
+func update_free_critique() -> void:
+	if not os_free or not is_instance_valid(free_critique):return
+	var ident:=str(free_latest.get("id",""))
+	var reply:Variant=read("critique_ack")
+	var saved:bool=not ident.is_empty() and reply is Dictionary and reply.get("id")==ident
+	free_critique.disabled=link_down or ident.is_empty() or saved
+	free_critique.text="おかしい（記録済み）" if saved else "おかしい"
+	free_critique.tooltip_text="最後に実測した移動にダメ出し。次の動きは指定しません。" if not ident.is_empty() else "ダメ出しできる移動がまだありません。"
 var os_rehearsal_last:Dictionary={}
 var open_quiet:=false
 var open_approach:=false
@@ -670,8 +686,7 @@ func _ready() -> void:
 			free_critique.pressed.connect(func():
 				if free_latest.is_empty():return
 				write("critique",{"id":free_latest.id,"step":free_latest.step,"text":"おかしい"})
-				free_critique.disabled=true
-				info.text+="\nダメ出し：おかしい")
+)
 			col.add_child(free_critique)
 		if practice_demo:
 			get_window().title="Godot ｜ AKARI つま先の実地試験" if feet_demo else "Godot ｜ AKARIの稽古後・初見の通路"
@@ -1049,6 +1064,7 @@ func aisle_clear(mid_motion:bool)->bool:
 func _process(raw_dt:float) -> void:
 	var dt:=minf(raw_dt,.05)
 	poll_socket()
+	update_free_critique()
 	if heart_hud:
 		heart_hud.update_panel(read("heart_hud"),not link_down)
 	if link_down or not motor_on or not body_on:voice.end("disconnected" if link_down else "body_off")
@@ -1090,6 +1106,10 @@ func _process(raw_dt:float) -> void:
 	if drill_ended:return
 
 	if phase==0:
+		if os_free and Time.get_ticks_msec()<free_pause_until:
+			if view_only:info.text="稽古を休息中 ｜ 学習回数は増えません"
+			timer=0.
+			return
 		var remaining:=drill_rest_until-Time.get_ticks_msec()
 		if remaining>0:
 			if view_only:info.text=drill_line()+"\n\nGhostが休息中（残り約 %d 秒）\n歩行の学習は止めています。" % int(ceil(remaining/1000.))
@@ -1137,7 +1157,7 @@ func _process(raw_dt:float) -> void:
 					percepts[-1]["detail"]="legible" if range_horizontal<=.68 else "distant"
 					# There is open floor to move on; no route or waypoint is supplied.
 					percepts[-1]["route_observed"]="clear" if range_horizontal>.68 else "unverified"
-					if k=="visitor" and step%12<4:
+					if k=="visitor" and step-free_scene_start==0 and free_scene%3!=2:
 						percepts[-1]["public_call"]="AKARI、こっちに来られる？"
 				elif k==DETAIL_ITEM:
 					percepts[-1]["detail"]="legible" if approach.detail_at(p0) else "distant"
@@ -1625,12 +1645,7 @@ func _process(raw_dt:float) -> void:
 				if free_readback.result=="stepped" and range_horizontal<=.67:free_readback.result="arrived"
 				status={"stepped":"stepped","arrived":"approached","blocked":"path_interrupted","body_unavailable":"body_unavailable"}[free_readback.result]
 				if view_only:
-					free_latest={"id":received.id,"step":step}
-					free_critique.disabled=false
 					info.text+="\n身体の移動 X/Z：%.2f / %.2f m" % [float(free_readback.get("translation",[0.,0.])[0]),float(free_readback.get("translation",[0.,0.])[1])]
-			elif os_free:
-				free_latest={}
-				if view_only:free_critique.disabled=true
 			if approaching or (coupled_rehearsal and coupled_motion_enabled):
 				locomotion=scope_forward_readback.duplicate(true) if not scope_forward_readback.is_empty() else approach.finish(objects[DETAIL_ITEM])
 				status=str(locomotion.result)
@@ -1720,6 +1735,11 @@ func _process(raw_dt:float) -> void:
 			if ack.has("os_rehearsal"):
 				os_rehearsal_last=ack.os_rehearsal
 				if view_only:info.text+="\n"+str(os_rehearsal_last.motor)
+			if os_free and ack.has("free_stage"):
+				free_latest=ack.get("critique_target",{})
+				var stage:Dictionary=ack.free_stage
+				if bool(stage.get("change",false)):free_next_scene+=1
+				free_pause_until=Time.get_ticks_msec()+int(stage.get("rest_ms",0))
 			drill_stats=ack.get("practice",{})
 			if drill_coach_label and ack.has("coaching"):
 				var c:Dictionary=ack.coaching

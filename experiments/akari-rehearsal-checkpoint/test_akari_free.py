@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 
 from run_akari_independent import observation
-from nerva.free_practice import FreePractice
+from nerva.free_practice import FreePractice, FreeCadence
 
 def scene(place='workroom'):
     return observation({'place':place,'free_body':{'heading':0.0},'visible':[
@@ -34,3 +34,22 @@ class Learned(unittest.TestCase):
             self.assertNotEqual(diagonal['choice'],revised['choice'])
         self.assertIsNone(policy.choose(start,{'intent':'wait','object':''}))
 
+
+
+class Cadence(unittest.TestCase):
+    def test_four_repeated_waits_change_the_world_not_the_choice(self):
+        cadence=FreeCadence()
+        for _ in range(3):
+            self.assertFalse(cadence.observe('wait','idle')['change'])
+        self.assertTrue(cadence.observe('wait','idle')['change'])
+        self.assertFalse(cadence.observe('wait','idle')['change'])
+
+    def test_rest_does_not_advance_stage_and_action_breaks_wait_streak(self):
+        cadence=FreeCadence()
+        for _ in range(20):
+            result=cadence.observe('sleep','idle')
+            self.assertFalse(result['change'])
+            self.assertGreater(result['rest_ms'],0)
+        for _ in range(3):cadence.observe('wait','idle')
+        self.assertFalse(cadence.observe('inspect','observed')['change'])
+        self.assertFalse(cadence.observe('wait','idle')['change'])

@@ -20,6 +20,7 @@ var chosen:=""
 var condition_hint:=""
 var senses_label:=""
 var last_kind:=""
+var last_heart_change:=""
 func flat(color:Color,r:int)->StyleBoxFlat:
 	var x:=StyleBoxFlat.new()
 	x.bg_color=color
@@ -50,7 +51,7 @@ func _ready()->void:
 	col.add_child(label("GHOST   /   心の調光盤",19,"#eef7fc"))
 	stage=label("接続待ち｜値なし",13,"#79d8c2")
 	col.add_child(stage)
-	subtitle=label("実値 0–100  ／  Δ はこの場面の開始から",11,"#aabccb")
+	subtitle=label("実値 0–100  ／  Δ は今回の観測直前から",11,"#aabccb")
 	col.add_child(subtitle)
 	for key in AXES:
 		var row:=HBoxContainer.new()
@@ -69,7 +70,7 @@ func _ready()->void:
 		row.add_child(bar)
 		bars[key]=bar
 		var latest:=label("—",12,"#e6edf1")
-		latest.custom_minimum_size.x=80
+		latest.custom_minimum_size.x=93
 		latest.horizontal_alignment=HORIZONTAL_ALIGNMENT_RIGHT
 		row.add_child(latest)
 		values[key]=latest
@@ -83,7 +84,10 @@ func update_panel(data:Variant,online:bool)->void:
 	if not online:
 		stage.text=("未接続｜最後の受信値" if seq>=0 else "接続待ち｜値なし")
 		return
-	if not data is Dictionary or int(data.get("seq",-1))<=seq:return
+	if not data is Dictionary:return
+	if int(data.get("seq",-1))<=seq:
+		stage.text="最新 #%d ｜ %s" % [take+1,str(STAGES.get(last_kind,last_kind))]
+		return
 	seq=int(data.seq)
 	var lv:Dictionary=data.get("levels",{})
 	var ex:Dictionary=data.get("extra",{})
@@ -104,20 +108,22 @@ func update_panel(data:Variant,online:bool)->void:
 		var a:=str(ex.action)
 		chosen=str(ACTION.get(a,a))
 	stage.text="%02d  %s" % [take+1,str(STAGES.get(kind,kind))]
+	var changed:PackedStringArray=[]
 	for key in AXES:
 		if not lv.has(key) or not starting.has(key):continue
-		var shown:=roundi(100.*float(lv[key]))
-		var delta:=shown-roundi(100.*float(starting[key]))
+		var shown:=100.*float(lv[key])
+		var delta:=snappedf(shown-100.*float(starting[key]),.1)
 		bars[key].value=shown
-		values[key].text="%3d   %s" % [shown,("±0" if delta==0 else "%+d"%delta)]
+		values[key].text="%5.1f   %s" % [shown,("±0" if delta==0. else "%+.1f"%delta)]
+		if absf(delta)>=.1:changed.append("%s %+.1f" % [AXES[key],delta])
 		values[key].add_theme_color_override("font_color",Color("#e6edf1" if delta==0 else "#"+COLORS[key]))
 	details.text="気分の平常値：%d   %s" % [roundi(100.*float(lv.get("usual_mood",0.))),senses_label]
 	if not condition_hint.is_empty():details.text+="\n条件："+condition_hint
 	if not chosen.is_empty():details.text+="\n選択："+chosen
 	var body_code:=str(ex.get("body",""))
 	if not body_code.is_empty():details.text+="\n身体："+str(BODY.get(body_code,body_code))
-	var change:=float(lv.get("mood",0.))-float(starting.get("mood",0.))
-	# A measured positive outcome plus a change in Ghost is a reading, not a new Heart variable.
-	note.text=("喜の傾向｜到達かつ気分が上昇" if body_code=="approached" and change>=.019 else "喜怒哀楽：判定できる根拠なし")
+	if kind=="body_return" and not changed.is_empty():
+		last_heart_change="#%d %s" % [take+1," ／ ".join(changed)]
+	note.text="最後に変わった実値：\n"+(last_heart_change if not last_heart_change.is_empty() else "まだ変化は観測されていません")
 	last_kind=kind
 	previous=lv.duplicate()

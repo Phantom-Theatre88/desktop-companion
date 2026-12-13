@@ -63,3 +63,24 @@ class FreePractice:
             return bool(self.db.execute("""UPDATE free_body_trial SET reward=reward-.65,criticised=1
                      WHERE id=? AND criticised=0""",(uid,)).rowcount)
 
+
+
+class FreeCadence:
+    """Schedule room changes, not actions. Rest never masquerades as training progress."""
+    def __init__(self):
+        self.scene_steps=0
+        self.waits=0
+
+    def observe(self,intent,outcome):
+        if intent in ('sleep','drowsy'):
+            self.waits=0
+            return {'change':False,'label':'休息中（身体の学習なし）','rest_ms':9000}
+        self.scene_steps+=1
+        waiting=intent=='wait' and outcome=='idle'
+        self.waits=self.waits+1 if waiting else 0
+        change=self.waits>=4 or self.scene_steps>=12
+        if change:
+            self.scene_steps=0
+            self.waits=0
+        return {'change':change,'label':'様子見（身体の学習なし）' if waiting else '観察・身体の実測更新なし',
+                'rest_ms':0}
