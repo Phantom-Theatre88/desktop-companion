@@ -189,6 +189,7 @@ func switch_foot_view()->void:
 				child.fov=35.
 
 func stage_drill()->void:
+	if autonomous_layout:return
 	if drill_scenes.is_empty() or drill_scene==step:return
 	drill_scene=step
 	coupled_seq=0
@@ -407,6 +408,7 @@ var ledger:Dictionary={}
 var world_beat:int=-1
 var open_room:="workroom"
 var open_layout:=false
+var autonomous_layout:=false
 var open_quiet:=false
 var open_approach:=false
 func _ready() -> void:
@@ -477,6 +479,7 @@ func _ready() -> void:
 			objects[str(item.id)]=Vector3(float(pos[0]),float(pos[1]),float(pos[2]))
 			features[str(item.id)]=item
 	open_layout=world_layout.begins_with("living-open")
+	autonomous_layout=world_layout.begins_with("living-open-autonomous")
 	if open_layout:
 		var data:Variant=JSON.parse_string(FileAccess.get_file_as_string(args[3]))
 		if not data is Dictionary or not data.has("epoch_ms") or not data.has("seed"):
@@ -499,7 +502,7 @@ func _ready() -> void:
 			approach.open_stride=bool(ledger.get("open_stride",false))
 			approach.torso_counter=bool(ledger.get("torso_counter",false))
 		objects["passing_fixture"]=Vector3(0.,.14,.26)
-	if world_layout in ["living-visible","living-review","living-open-visible","living-open-review","custom-review"]:
+	if world_layout in ["living-visible","living-review","living-open-visible","living-open-review","custom-review","living-open-autonomous-visible"]:
 		view_only=true
 		capture_review=world_layout.ends_with("-review")
 		add_live_view()
@@ -675,6 +678,9 @@ func send_motion_feedback(kind:String, actual:Dictionary)->void:
 func read(name:String) -> Variant:
 	return mailbox.get(name)
 func advance_world() -> void:
+	if autonomous_layout:
+		open_room="akari-room"
+		return
 	# Independent time and geometry. Nothing from Ghost's goals or feedback drives this.
 	var milliseconds:=int(Time.get_unix_time_from_system()*1000.0)
 	world_beat=maxi(world_beat,int(maxi(0,milliseconds-int(ledger.epoch_ms))/float(int(ledger.beat_ms))))
@@ -694,6 +700,8 @@ func advance_world() -> void:
 			object_markers[key].position=objects[key]
 
 func object_is_visible(key:String,mid_motion:=false)->bool:
+	if autonomous_layout:
+		return key in ["paper","lamp",DETAIL_ITEM]
 	if not unfamiliar_mode.is_empty():
 		if key==DETAIL_ITEM:return not (unfamiliar_mode=="unfamiliar-revoked" and unfamiliar_changed)
 		if key=="visitor":return true
@@ -804,6 +812,7 @@ func visitor_motion(key:String,time_in_view:float) -> Dictionary:
 	var crossed:bool=t>.05 and t<.94 and distance<.18
 	return {"visible":true,"actor_key":"visitor","effect":"shared_space_interrupted" if crossed else "shared_space_remained_clear","offset_m":distance}
 func tick_cart()->bool:
+	if autonomous_layout:return false
 	if not approach or not open_layout:return false
 	var real_ms:=Time.get_unix_time_from_system()*1000.
 	var millisper:=float(ledger.beat_ms)
@@ -920,7 +929,7 @@ func _process(raw_dt:float) -> void:
 	if heart_hud:
 		heart_hud.update_panel(read("heart_hud"),not link_down)
 	if link_down or not motor_on or not body_on:voice.end("disconnected" if link_down else "body_off")
-	if approach:tick_cart()
+	if approach and not autonomous_layout:tick_cart()
 	if link_down or phase!=2:
 		var settling:=1.-exp(-dt*3.5)
 		if link_down or not motor_on or not body_on:
@@ -972,7 +981,7 @@ func _process(raw_dt:float) -> void:
 			return
 		if open_layout:
 			advance_world()
-			if approach:tick_cart()
+			if approach and not autonomous_layout:tick_cart()
 		# A box scene is ready when the box actually moves. Neither the
 		# arrival time nor the action to take comes from the learner.
 		if drill_box_scene and not new_cart_notice() and timer<1.26:return

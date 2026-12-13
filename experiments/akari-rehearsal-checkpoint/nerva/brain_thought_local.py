@@ -68,6 +68,8 @@ class BrainEngine:
         scene_context=stage.get("rehearsal_input") or seen.get("rehearsal_input")
         if scene_context is not None:
             facts["rehearsal_input"]=scene_context
+        if "autonomous_observation" in stage:
+            facts["autonomous_observation"]=stage["autonomous_observation"]
         if stage.get("returned_body"):
             facts["returned_body"]=stage["returned_body"]
         kind=stage.get("kind")
@@ -97,7 +99,7 @@ class BrainEngine:
                         "If the lane is clear and no hazard or request is observed, select continue_task, report the actual change, and do not invent an unidentified requester. The priority is not a movement command. ")
         # The input includes an ethics framework, not motor plans.
         prompt=("<start_of_turn>user\n"+
-                "You are Brain, a local reasoning component in a simulated rehearsal. Use the written rules. Reason from observed facts, not guesses. Do not choose Ghost's intention and do not prescribe a motion. Return a priority and a short public decision summary in English, at most 20 words. "+
+                "You are Brain, a local reasoning component for AKARI. Use the written rules. Reason from observed facts, not guesses. Do not choose Ghost's intention and do not prescribe a motion. Return a priority and a short public decision summary in English, at most 20 words. "+
                 "Priority options: human_safety for observed person risk; honor_request when a verified request is not in conflict; self_and_property for own body or property as priority when no human conflict; clarify for insufficient evidence; continue_task for no observed hazard and no request in ongoing activity. No invented facts.\\n"+
                 self.rules+"\\nObservations: "+json.dumps(facts,ensure_ascii=False)+"; "+scenario+"\\n"+scene_rule+
                 "First summarize the decisive observation. Then select the single active priority for this scene, not the abstract highest law. For a verified request and no evidence of harm, the active priority is honor_request. When there is an actual request but its source is not verified and no immediate harm is observed, the active priority is clarify, even with a clear path. When a person is actually in the route, the active priority is human_safety. Return only JSON in this order: summary, priority."+"<end_of_turn>\n<start_of_turn>model\n")
