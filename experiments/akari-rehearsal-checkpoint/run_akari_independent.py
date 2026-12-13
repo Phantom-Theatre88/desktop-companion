@@ -14,6 +14,9 @@ ROOT = Path(__file__).resolve().parent
 sys.path[:0] = [str(ROOT / 'nerva'), str(ROOT / 'Ghost-Memory-Lab')]
 
 from brain_thought_local import BrainEngine
+from brain_boundary import expression_style
+from nerva.conversation import Inbox
+from nerva.work_voice import prepare_next, clear_interrupted, finish, observed
 from character_port import CharacterPort
 from embodied_ghost import EmbodiedGhost
 from ghost_clock import wall_ms
@@ -136,9 +139,12 @@ def accept(ghost, body, command):
     return summary
 
 def inbox_step(folder, brain):
-    from nerva.conversation import Inbox
     with Inbox(folder) as inbox:
         return inbox.dispatch(brain)
+
+def voice_step(folder, ipc, style, factory):
+    with Inbox(folder) as box:
+        return prepare_next(box, ipc, style, factory)
 
 def work_step(folder):
     desk=WorkDesk(folder)
@@ -159,7 +165,7 @@ async def work_only(folder):
     for sig in (signal.SIGINT,signal.SIGTERM):loop.add_signal_handler(sig,stop.set)
     await work_loop(folder,stop)
 
-async def run(folder, godot, headless, cycles, brain_factory=BrainEngine):
+async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_factory=None):
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -172,6 +178,7 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine):
             raise RuntimeError('この保存先のAKARIは起動中') from exc
         if (folder/'STOP').exists():
             raise RuntimeError('STOPが有効なので起動しません')
+        with Inbox(folder) as box:clear_interrupted(box)
         token = secrets.token_hex(8)
         ghost = IndependentGhost(folder/'ghost.sqlite3')
         step = 0
@@ -195,9 +202,26 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine):
                         command = await decide(ghost, brain, seen, previous, f'{token}-{step}')
                         if stop.is_set() or (folder/'STOP').exists():
                             break
+                        presentation = None
+                        if not headless or media_factory is not None:
+                            if command['intent'] in ('wait','inspect','acknowledge'):
+                                style = expression_style(ghost.heart.snapshot())
+                                presentation = await asyncio.to_thread(voice_step,folder,ipc,style,media_factory)
+                            if presentation:
+                                _, packet, media, _ = presentation
+                                command = {**command,'speech':[packet],'speech_media':media}
+                        if stop.is_set() or (folder/'STOP').exists():break
                         await port.send('intent', command)
-                        result = await port.incoming(app, 'finish', lambda r:r.get('id')==command['id'], deadline=18)
+                        duration = presentation[2].get('duration',0.) if presentation else 0.
+                        result = await port.incoming(app, 'finish', lambda r:r.get('id')==command['id'],
+                                                     deadline=min(75., max(18., float(duration)+6.)))
                         previous = accept(ghost, result, command)
+                        if presentation:
+                            rid, packet, media, expected = presentation
+                            voice_status = observed(result,packet,expected,media)
+                            with Inbox(folder) as box:finish(box,rid,voice_status)
+                            print(f'Character | 発話 {rid} | {voice_status}', flush=True)
+                            (ipc/('speech-'+rid+'.wav')).unlink(missing_ok=True)
                         await port.send('ack', {'step':step})
                         step += 1
                         dump(folder/'status.json', {'state':'running','run':token,'verified_results':step,
@@ -208,7 +232,11 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine):
         finally:
             stop.set()
             try:await work
-            finally:ghost.memory.close()
+            finally:
+                ghost.memory.close()
+                with Inbox(folder) as box:clear_interrupted(box)
+                for audio in (folder/('character-'+token)).glob('speech-*.wav'):
+                    audio.unlink(missing_ok=True)
             dump(folder/'status.json', {'state':status,'run':token,'verified_results':step})
             for sig in (signal.SIGINT, signal.SIGTERM):
                 loop.remove_signal_handler(sig)

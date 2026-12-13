@@ -9,6 +9,13 @@ def canonical(o):
 def digest(o):
     return hashlib.sha256(canonical(o).encode()).hexdigest()
 
+def expression_style(heart):
+    """Ghost owns presentation. No statement text enters this calculation."""
+    mood=heart.mood
+    gesture='consider' if heart.comfort<.49 or mood<.43 else ('open' if mood>.68 else 'acknowledge')
+    return {'tone':'gentle' if mood<.43 else ('bright' if mood>.68 else 'neutral'),
+            'mood':mood,'gesture':gesture,'actor':'ghost'}
+
 def wall():
     return time.time_ns()//1_000_000
 
@@ -49,13 +56,8 @@ class BrainPort:
         if not row or row['state']!='answered':return None
         facts=json.loads(row['facts'])
         if not hmac.compare_digest(row['digest'],digest(facts)):raise ValueError('stored Brain fact integrity mismatch')
-        heart=self.ghost.heart.snapshot()
-        mood=heart.mood
-        gesture='consider' if heart.comfort<.49 or mood<.43 else ('open' if mood>.68 else 'acknowledge')
-        # A Ghost decision adds style only; no free-text rewrite of facts.
         return {'request_id':rid,'brain_facts':facts,'facts_sha256':row['digest'],
-                'source_role':'brain','expression':{'tone':'gentle' if mood<.43 else ('bright' if mood>.68 else 'neutral'),
-                                                   'mood':mood,'gesture':gesture,'actor':'ghost'}}
+                'source_role':'brain','expression':expression_style(self.ghost.heart.snapshot())}
     def mark_delivered(self,rid):
         with self.db:self.db.execute("UPDATE brain_exchange SET state='delivered' WHERE id=? AND state='answered'",(rid,))
     def _queued(self):

@@ -1091,7 +1091,7 @@ func _process(raw_dt:float) -> void:
 			gesture_peak=0.
 			captured=0
 			timer=0.
-		elif timer>12 and not heart_hud: # Python owns the deadline for a Heart-enabled take.
+		elif timer>(125. if autonomous_layout else 12.) and not heart_hud: # Local-model requests have bounded but longer deadlines.
 			socket.close()
 		return
 	if phase==2:

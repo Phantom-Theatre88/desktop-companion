@@ -16,6 +16,9 @@ CREATE TABLE IF NOT EXISTS inbox(
     id TEXT PRIMARY KEY, project TEXT NOT NULL, message TEXT NOT NULL,
     root TEXT NOT NULL, files TEXT NOT NULL, created REAL NOT NULL,
     parent TEXT, state TEXT NOT NULL DEFAULT 'pending', reply TEXT);
+CREATE TABLE IF NOT EXISTS speech_outbox(
+    id TEXT PRIMARY KEY, job TEXT NOT NULL REFERENCES inbox(id),
+    created REAL NOT NULL, state TEXT NOT NULL);
 """
 GRAMMAR = r'''root ::= "{" ws "\"kind\"" ws ":" ws kind ws "," ws "\"question\"" ws ":" ws string ws "," ws "\"sources\"" ws ":" ws "[" ws (num (ws "," ws num)*)? ws "]" ws "}"
 kind ::= "\"review\"" | "\"clarify\"" | "\"unsupported\""
@@ -170,6 +173,8 @@ def main():
     q = sub.add_parser("project"); q.add_argument("name"); q.add_argument("root"); q.add_argument("files", nargs="+")
     q = sub.add_parser("say"); q.add_argument("project"); q.add_argument("message"); q.add_argument("--reply-to")
     sub.add_parser("read").add_argument("id")
+    sub.add_parser("speak").add_argument("id")
+    sub.add_parser("speech-status").add_argument("id")
     a = p.parse_args()
     try:
         with Inbox(a.data_dir.expanduser()) as inbox:
@@ -178,6 +183,14 @@ def main():
                 print("プロジェクトを登録しました。")
             elif a.op == "say":
                 print(inbox.say(a.project, a.message, a.reply_to))
+            elif a.op == "speak":
+                from nerva.work_voice import new_request
+                print(new_request(inbox, a.id))
+            elif a.op == "speech-status":
+                r = inbox.db.execute("SELECT state FROM speech_outbox WHERE id=?",(a.id,)).fetchone()
+                if not r:
+                    raise ValueError("読み上げ番号が見つかりません")
+                print(r["state"])
             else:
                 response = inbox.read(a.id)
                 if response.get("result"):
