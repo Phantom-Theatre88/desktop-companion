@@ -12,6 +12,8 @@ from nerva.workdesk import WorkDesk, safe_path
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS project_scope(
     id TEXT PRIMARY KEY, root TEXT NOT NULL, files TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS project_lock(
+    project TEXT PRIMARY KEY REFERENCES project_scope(id), file TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS inbox(
     id TEXT PRIMARY KEY, project TEXT NOT NULL, message TEXT NOT NULL,
     root TEXT NOT NULL, files TEXT NOT NULL, created REAL NOT NULL,
@@ -76,6 +78,21 @@ class Inbox:
         with self.db:
             self.db.execute("INSERT INTO project_scope VALUES (?,?,?)",
                             (label, str(root), json.dumps(names, ensure_ascii=False)))
+
+    def bind_lock(self, project, filename):
+        from nerva.workdesk import read_source
+        row=self.db.execute("SELECT root,files FROM project_scope WHERE id=?", (project,)).fetchone()
+        filename=safe_path(filename).as_posix()
+        if not row or filename not in json.loads(row["files"]):
+            raise ValueError("登録済みのプロジェクト資料だけ指定できます")
+        if Path(filename).suffix.lower() not in {".md",".txt"}:
+            raise ValueError("LOCKはMarkdownかテキストを指定してください")
+        _, body=read_source(row["root"],filename)
+        if not body.strip() or len(body.strip())>850:
+            raise ValueError("確認用LOCKは850文字以内の正式な抜粋を指定してください")
+        with self.db:
+            self.db.execute("""INSERT INTO project_lock VALUES (?,?)
+                ON CONFLICT(project) DO UPDATE SET file=excluded.file""", (project,filename))
 
     def say(self, project, message, parent=None):
         message = " ".join(message.split())
@@ -186,6 +203,7 @@ def main():
     p.add_argument("--data-dir", type=Path, default=DEFAULT)
     sub = p.add_subparsers(dest="op", required=True)
     q = sub.add_parser("project"); q.add_argument("name"); q.add_argument("root"); q.add_argument("files", nargs="+")
+    q = sub.add_parser("lock"); q.add_argument("project"); q.add_argument("file")
     q = sub.add_parser("say"); q.add_argument("project"); q.add_argument("message"); q.add_argument("--reply-to")
     sub.add_parser("read").add_argument("id")
     sub.add_parser("history").add_argument("project")
@@ -197,6 +215,9 @@ def main():
             if a.op == "project":
                 inbox.register(a.name, a.root, a.files)
                 print("プロジェクトを登録しました。")
+            elif a.op == "lock":
+                inbox.bind_lock(a.project,a.file)
+                print("ローカルLOCKを登録しました。")
             elif a.op == "say":
                 print(inbox.say(a.project, a.message, a.reply_to))
             elif a.op == "history":
