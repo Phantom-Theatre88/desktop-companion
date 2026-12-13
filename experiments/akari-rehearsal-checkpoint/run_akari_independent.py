@@ -135,6 +135,11 @@ def accept(ghost, body, command):
     ghost.last_body=summary
     return summary
 
+def inbox_step(folder, brain):
+    from nerva.conversation import Inbox
+    with Inbox(folder) as inbox:
+        return inbox.dispatch(brain)
+
 def work_step(folder):
     desk=WorkDesk(folder)
     try:return desk.step()
@@ -180,6 +185,9 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine):
             with brain_factory(folder/'local-brain.log') as brain:
                 async with CharacterPort(ipc) as port, _Body(godot, headless, ipc, world) as app:
                     while not stop.is_set() and not (folder/'STOP').exists() and (not cycles or step < cycles):
+                        intake = await asyncio.to_thread(inbox_step, folder, brain)
+                        if intake: print(f'Brain | {intake}', flush=True)
+                        if stop.is_set() or (folder/'STOP').exists(): break
                         raw = await port.incoming(app, 'seen', lambda d:d.get('step')==step, deadline=10)
                         if raw.get('cue') is not None:
                             raise RuntimeError('Independent runtime rejects directed action cues')

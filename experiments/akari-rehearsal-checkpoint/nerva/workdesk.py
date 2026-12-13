@@ -37,9 +37,11 @@ def read_source(root, name):
     return sha256(data).hexdigest(),data.decode("utf-8-sig")
 
 def _walk(root,p):
-    fds=[os.open(root,os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)]
+    path=Path(root)
+    if not path.is_absolute():raise ValueError('approved root must be absolute')
+    fds=[os.open(path.anchor,os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)]
     try:
-        for part in p.parts[:-1]:
+        for part in (*path.parts[1:], *p.parts[:-1]):
             fds.append(os.open(part,os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,dir_fd=fds[-1]))
         fds.append(os.open(p.name,os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,dir_fd=fds[-1]))
         yield fds[-1]
@@ -87,14 +89,16 @@ class WorkDesk:
               hash TEXT, excerpts TEXT, PRIMARY KEY(job,seq));
         """)
     def close(self):self.db.close()
-    def submit(self,root,question,names):
-        root=Path(root).expanduser().resolve(strict=True)
+    def submit(self,root,question,names,*,job_id=None):
+        path=Path(root).expanduser()
+        root=path.resolve(strict=True)
+        if job_id and path != root:raise ValueError('approved root has moved')
         question=" ".join(question.split())
         if not root.is_dir() or not question or len(question)>600 or not 1<=len(names)<=12:
             raise ValueError("one question (1 to 600 characters) and 1 to 12 approved text sources required")
         paths=[safe_path(name).as_posix() for name in names]
         if len(set(paths))!=len(paths):raise ValueError("duplicate source")
-        uid=uuid.uuid4().hex[:16]
+        uid=job_id or uuid.uuid4().hex[:16]
         with self.db:
             self.db.execute("INSERT INTO work_job VALUES (?,?,?,'queued',NULL,NULL,?)",(uid,question,str(root),time.time()))
             self.db.executemany("INSERT INTO work_source(job,seq,name) VALUES (?,?,?)",

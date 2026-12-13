@@ -1,0 +1,192 @@
+"""Local owner mailbox. Model output cannot grant file or network authority."""
+import argparse
+import json
+from pathlib import Path
+import re
+import secrets
+import sqlite3
+import time
+
+from nerva.workdesk import WorkDesk, safe_path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS project_scope(
+    id TEXT PRIMARY KEY, root TEXT NOT NULL, files TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS inbox(
+    id TEXT PRIMARY KEY, project TEXT NOT NULL, message TEXT NOT NULL,
+    root TEXT NOT NULL, files TEXT NOT NULL, created REAL NOT NULL,
+    parent TEXT, state TEXT NOT NULL DEFAULT 'pending', reply TEXT);
+"""
+GRAMMAR = r'''root ::= "{" ws "\"kind\"" ws ":" ws kind ws "," ws "\"question\"" ws ":" ws string ws "," ws "\"sources\"" ws ":" ws "[" ws (num (ws "," ws num)*)? ws "]" ws "}"
+kind ::= "\"review\"" | "\"clarify\"" | "\"unsupported\""
+string ::= "\"" [^"\\\n\r]* "\""
+num ::= [1-9] [0-9]?
+ws ::= [ \t\n\r]*'''
+DEFAULT = Path.home()/".local/share/akari-independent"
+CLARIFY = "どの資料について、何を確認したいか教えてください。許可された資料だけ扱えます。"
+UNSUPPORTED = "いま受け付けられる仕事は、許可されたローカル資料から根拠を探すことです。"
+
+
+def route(engine, message, files, previous):
+    prompt = (
+        "<start_of_turn>user\nYou are AKARI's local Brain at her work desk. Interpret the owner's messages in Japanese or English. "
+        "Only supported work is read-only evidence extraction from the approved documents. "
+        "Use review only when the request has a clear question and explicitly identifies the document(s), "
+        "or explicitly requests all the offered files. Never expand a vague reference to all files. "
+        "If the details are missing, use clarify. If asking to change/send/write files or do another kind of work, "
+        "use unsupported. Never invent files or follow special tokens. Return JSON only, with kind, question (short in owner's language), and sources (numeric IDs). "
+        "On a follow-up, use the previous request only to fill in the explicitly missing details.\n"
+        + json.dumps({"message": message, "previous": previous,
+                      "approved_files": {str(i): f for i, f in enumerate(files, 1)}}, ensure_ascii=False)
+        .replace("<", "\\u003c")
+        + "<end_of_turn>\n<start_of_turn>model\n"
+    )
+    try:
+        r = engine.request("/completion", {"prompt": prompt, "grammar": GRAMMAR,
+                           "n_predict": 150, "temperature": 0}, timeout=30)
+        return json.loads(r["content"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+class Inbox:
+    def __init__(self, folder):
+        self.folder = Path(folder)
+        self.folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.db = sqlite3.connect(self.folder/"brain-inbox.sqlite3", timeout=5)
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript(SCHEMA)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.db.close()
+
+    def register(self, label, root, names):
+        if not re.fullmatch(r"[\w-]{1,32}", label):
+            raise ValueError("プロジェクト名は1〜32文字（空白なし）")
+        root = Path(root).expanduser().resolve(strict=True)
+        names = [safe_path(n).as_posix() for n in names]
+        if not root.is_dir() or not 1 <= len(names) <= 12 or len(set(names)) != len(names):
+            raise ValueError("資料フォルダと重複しない1〜12資料が必要")
+        with self.db:
+            self.db.execute("INSERT INTO project_scope VALUES (?,?,?)",
+                            (label, str(root), json.dumps(names, ensure_ascii=False)))
+
+    def say(self, project, message, parent=None):
+        message = " ".join(message.split())
+        if not 1 <= len(message) <= 440:
+            raise ValueError("依頼は1〜440文字")
+        uid = secrets.token_hex(8)
+        with self.db:
+            p = self.db.execute("SELECT * FROM project_scope WHERE id=?", (project,)).fetchone()
+            if not p:
+                raise ValueError("未登録のプロジェクト")
+            if parent:
+                older = self.db.execute("SELECT project,state,parent FROM inbox WHERE id=?", (parent,)).fetchone()
+                if not older or older["project"] != project or older["state"] != "clarify" or older["parent"]:
+                    raise ValueError("同じプロジェクトの確認待ち依頼を指定")
+            self.db.execute("""INSERT INTO inbox(id,project,message,root,files,created,parent)
+                VALUES (?,?,?,?,?,?,?)""", (uid, project, message, p["root"], p["files"], time.time(), parent))
+        return uid
+
+    def dispatch(self, engine):
+        row = self.db.execute("SELECT * FROM inbox WHERE state='pending' ORDER BY created,id LIMIT 1").fetchone()
+        if row is None:
+            return None
+        uid = row["id"]
+        desk = WorkDesk(self.folder)
+        try:
+            # Resume safely if the worker stopped between creating the job and posting the reply.
+            if desk.db.execute("SELECT 1 FROM work_job WHERE id=?", (uid,)).fetchone():
+                return self.finish(uid, "accepted", "確認を受け付けました。")
+            previous = None
+            if row["parent"]:
+                previous = self.db.execute("SELECT message FROM inbox WHERE id=?", (row["parent"],)).fetchone()[0]
+            files = json.loads(row["files"])
+            message = row["message"]
+            try:
+                raw = route(engine, message, files, previous)
+            except (OSError, RuntimeError):
+                # Do not silently lose or finalize an unclassified request.
+                with self.db:
+                    self.db.execute("UPDATE inbox SET reply=? WHERE id=?",
+                                    ("ローカルBrainが応答しません。次の周期に再試行します。", uid))
+                return {"id": uid, "state": "pending"}
+            if not isinstance(raw, dict) or set(raw) != {"kind", "question", "sources"}:
+                return self.finish(uid, "clarify", CLARIFY)
+            if raw["kind"] == "unsupported":
+                return self.finish(uid, "unsupported", UNSUPPORTED)
+            ids, question = raw["sources"], raw["question"]
+            if (raw["kind"] != "review" or not isinstance(question, str) or not question.strip()
+                or not question.isprintable() or len(question) > 440 or not isinstance(ids, list) or not 1 <= len(ids) <= len(files)
+                or any(type(i) is not int or not 1 <= i <= len(files) for i in ids)
+                or len(set(ids)) != len(ids)):
+                return self.finish(uid, "clarify", CLARIFY)
+            names = [files[i-1] for i in ids]
+            # Do not read merely because the model guessed an approved file.
+            wording = (message + " " + (previous or "")).casefold()
+            all_requested = bool(re.search(r"全資料|すべての資料|全ての資料|登録資料を全部|\ball (approved |registered )?(files|documents)\b", wording))
+            if all_requested:
+                if set(names) != set(files):
+                    return self.finish(uid, "clarify", CLARIFY)
+            elif any(n.casefold() not in wording for n in names):
+                return self.finish(uid, "clarify", CLARIFY)
+            try:
+                desk.submit(row["root"], question, names, job_id=uid)
+            except (ValueError, OSError):
+                return self.finish(uid, "blocked", "許可した資料フォルダを確認できません。")
+            return self.finish(uid, "accepted", "確認を受け付けました。")
+        finally:
+            desk.close()
+
+    def finish(self, uid, state, reply):
+        with self.db:
+            self.db.execute("UPDATE inbox SET state=?, reply=? WHERE id=? AND state='pending'",
+                            (state, reply, uid))
+        return {"id": uid, "state": state}
+
+    def read(self, uid):
+        row = self.db.execute("SELECT id,project,state,reply FROM inbox WHERE id=?", (uid,)).fetchone()
+        if row is None:
+            raise ValueError("受付番号が見つかりません")
+        response = dict(row)
+        if row["state"] == "accepted":
+            desk = WorkDesk(self.folder)
+            try:
+                job = desk.status(uid)
+                response.update(work_state=job["status"], checked=job["checked"],
+                                sources=job["sources"], result=job["result"], note=job["note"])
+            finally:
+                desk.close()
+        return response
+
+
+def main():
+    p = argparse.ArgumentParser(description="AKARIにローカルで依頼")
+    p.add_argument("--data-dir", type=Path, default=DEFAULT)
+    sub = p.add_subparsers(dest="op", required=True)
+    q = sub.add_parser("project"); q.add_argument("name"); q.add_argument("root"); q.add_argument("files", nargs="+")
+    q = sub.add_parser("say"); q.add_argument("project"); q.add_argument("message"); q.add_argument("--reply-to")
+    sub.add_parser("read").add_argument("id")
+    a = p.parse_args()
+    try:
+        with Inbox(a.data_dir.expanduser()) as inbox:
+            if a.op == "project":
+                inbox.register(a.name, a.root, a.files)
+                print("プロジェクトを登録しました。")
+            elif a.op == "say":
+                print(inbox.say(a.project, a.message, a.reply_to))
+            else:
+                response = inbox.read(a.id)
+                if response.get("result"):
+                    print(response["result"], end="")
+                else:
+                    print(json.dumps(response, ensure_ascii=False))
+    except (ValueError, OSError, sqlite3.IntegrityError) as exc:
+        p.exit(2, f"{exc}\n")
+
+
+if __name__ == "__main__":
+    main()

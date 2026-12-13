@@ -127,7 +127,14 @@ class Contract(unittest.TestCase):
     @unittest.skipUnless(os.environ.get('AKARI_TEST_GODOT') and
          (Path(__file__).parent/'assets'/'pixiv-baseline.vrm').is_file(),'requires local Godot and verified public avatar')
     def test_godot_adapter_two_starts_same_ghost_without_director(self):
+        from nerva.conversation import Inbox
         class LiveTestBrain(BrainDouble):
+            def request(self, path, payload, timeout):
+                self.assert_valid_prompt(payload["prompt"])
+                return {"content": '{"kind":"review","question":"搬入","sources":[1]}'}
+            def assert_valid_prompt(self, text):
+                if "工程.txtの搬入時刻" not in text:
+                    raise AssertionError("owner request not delivered to Brain")
             def form_purpose(self,p):
                 thing=next((o for o in p['visible'] if o.get('route_observed')=='clear'),None)
                 if not thing:return None
@@ -135,6 +142,10 @@ class Contract(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             folder=Path(tmp)
             BrainDouble.calls.clear()
+            (folder/"工程.txt").write_text("搬入は14時", encoding="utf-8")
+            with Inbox(folder) as box:
+                box.register("劇場", folder, ["工程.txt"])
+                work_id = box.say("劇場", "工程.txtの搬入時刻を教えて")
             self.assertEqual(asyncio.run(run(folder,os.environ['AKARI_TEST_GODOT'],True,3,LiveTestBrain)),3)
             self.assertEqual(BrainDouble.calls[1]['previous_body']['world_status'],'approached')
             self.assertEqual(BrainDouble.calls[1]['previous_body']['choice_source'],'brain_ghost')
@@ -147,5 +158,7 @@ class Contract(unittest.TestCase):
                 ids={o['id'] for o in call['visible']}
                 self.assertTrue(ids.issubset({'paper','lamp','fixture_label'}),ids)
             self.assertFalse(any(folder.rglob('practice-scenes.json')))
+            with Inbox(folder) as box:
+                self.assertIn('搬入は14時', box.read(work_id)['result'])
 
 if __name__=='__main__':unittest.main(verbosity=2)
