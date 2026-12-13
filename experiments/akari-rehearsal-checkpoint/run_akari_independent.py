@@ -31,6 +31,7 @@ from self_direction import propose, validate, UNAVAILABLE
 from independent_experience import ExperienceIndex
 from motor_practice import MotorPractice
 from cart_practice import CartPractice
+from rehearsal_conditions import snapshot as heart_snapshot
 from workdesk import WorkDesk
 from world_verify import dump
 from world_clock import open_world
@@ -226,6 +227,8 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
             previous = ghost.last_body  # Context only; the old motor command is never replayed.
             ipc = folder/('character-' + token)
             ipc.mkdir(mode=0o700)
+            if rehearsal:
+                (ipc/'heart-hud').touch(mode=0o600)
             if motor_mode in ('frozen','baseline','off'):
                 (ipc/'freeze-motor').touch(mode=0o600)
             world = open_world(folder/('rehearsal-environment' if rehearsal else 'environment'))
@@ -238,6 +241,13 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                     with Inbox(folder) as box:box.history(desk_project)
                     print(f"AKARI ｜ {desk_project} ｜ 同じGhostで身体とテキストが起動。",flush=True)
                 async with CharacterPort(ipc) as port, _Body(godot, headless, ipc, world, rehearsal=rehearsal) as app:
+                    heart_seq=0
+                    async def show_heart(kind, extra):
+                        nonlocal heart_seq
+                        if not rehearsal:return
+                        heart_seq+=1
+                        await port.send('heart_hud',{'step':step,'seq':heart_seq,'kind':kind,
+                            'levels':heart_snapshot(ghost),'extra':extra})
                     while not stop.is_set() and not (folder/'STOP').exists() and (not cycles or step < cycles):
                         if desk and not queued and input_waiting():
                             entry=stream.readline()
@@ -255,7 +265,12 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                         if raw.get('cue') is not None:
                             raise RuntimeError('Independent runtime rejects directed action cues')
                         seen = observation(raw, step)
+                        area={'workroom':'作業室','passage':'通路','storage':'倉庫'}.get(seen['place'],seen['place'])
+                        hud={'condition':area,'senses':['vision'] if seen['visible'] else []}
+                        await show_heart('observed',hud)
                         command = await decide(ghost, brain, seen, previous, f'{token}-{step}')
+                        hud['action']=command['intent']
+                        await show_heart('choice',hud)
                         if stop.is_set() or (folder/'STOP').exists():
                             break
                         # NERVA may adapt how the intent moves; never change Ghost's intent.
@@ -294,6 +309,10 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                         result = await port.incoming(app, 'finish', lambda r:r.get('id')==command['id'],
                                                      deadline=min(75., max(18., float(duration)+6.)))
                         previous = accept(ghost, result, command)
+                        hud['body']=previous['world_status']
+                        if (result.get('locomotion') or {}).get('settled') or (result.get('reflex') or {}).get('contact'):
+                            hud['senses']=[*hud['senses'],'touch']
+                        await show_heart('body_return',hud)
                         learned = scorer.accept(plan,result,command['id']) if plan else None
                         if learned:
                             previous['motor_learning']={k:learned[k] for k in
