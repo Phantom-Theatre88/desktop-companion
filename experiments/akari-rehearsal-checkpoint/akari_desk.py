@@ -4,6 +4,7 @@ import fcntl
 import json
 from contextlib import closing
 from pathlib import Path
+import re
 import secrets
 import sqlite3
 import sys
@@ -23,6 +24,12 @@ CREATE TABLE IF NOT EXISTS desk_turn(
  response TEXT NOT NULL, result_state TEXT NOT NULL);
 """
 MAX_STEPS=6
+
+# Explicit signals only. This is a fail-closed guard, not the model's task
+# interpretation: it prevents ordinary chat from claiming observed work.
+DIRECT_CHECK=re.compile(r"照合して|比較して|確認して|調べて|探して|読んで|検証して|"
+                        r"(?:check|compare|inspect|look up|verify|read)",re.I)
+
 GRAMMAR=r'''root ::= "{" w "\"op\"" w ":" w op w "," w "\"file\"" w ":" w number w "," w "\"field\"" w ":" w string w "," w "\"reply\"" w ":" w string w "}"
 op ::= "\"find\"" | "\"check\"" | "\"compare\"" | "\"answer\"" | "\"ask\""
 number ::= [0-9] [0-9]?
@@ -80,7 +87,7 @@ class Partner:
             checks={}
             digests={}
             used=set()
-            comparison=None
+            comparisons={}
             outcome="partial"
             reply="確認できた範囲を返します。残りは判定していません。"
             for _ in range(MAX_STEPS):
@@ -104,10 +111,19 @@ class Partner:
                         reply="返答と検証操作を区別できなかったため、作業を止めました。"
                         break
                     asked=op=="ask"
-                    outcome="clarify" if asked else "answered"
-                    # Do not let a generated summary overwrite the verified findings.
-                    reply=msg if (asked or not receipts) and msg else (
-                        "確認できた結果です。" if receipts else "確認したいことをもう少し具体的に教えてください。")
+                    if asked:
+                        outcome="clarify"
+                        reply=msg or "どの点を確認したいか教えてください。"
+                    elif not receipts and (DIRECT_CHECK.search(message) or any(f.casefold() in message.casefold() for f in files)):
+                        outcome="partial"
+                        reply="まだ資料を確認できていません。確認済みの結果としては返せません。"
+                    elif not receipts:
+                        outcome="answered" if msg else "clarify"
+                        reply=msg or "確認したいことをもう少し具体的に教えてください。"
+                    else:
+                        outcome="partial" if any(unresolved(r) for r in receipts) else "answered"
+                        reply=("確認できた範囲を返します。未確認の項目が残っています。" if outcome=="partial"
+                               else "確認できた結果です。")
                     break
                 token=(op,i,field.casefold())
                 if token in used or not field or (op=="compare" and i!=0) or (op!="compare" and not 1<=i<=len(files)):
@@ -120,7 +136,7 @@ class Partner:
                     if len(inputs)<2:
                         receipts.append({"op":"compare","error":"二つ以上の資料で同じ項目を確認してから比較してください"})
                     else:
-                        comparison=render(field,inputs)
+                        comparisons[field]=inputs
                         receipts.append({"op":"compare","field":field,
                             "outcomes":[{"file":name,"state":data["state"],"rows":data["rows"][:3]} for name,data in inputs]})
                     on_step(op,field)
@@ -137,7 +153,7 @@ class Partner:
                         rows=result["rows"][:3]
                         receipts.append({"op":op,"file":name,"field":field,"state":result["state"],"rows":rows})
                     else:
-                        rows=[(ln,s[:260]) for ln,s in select(field,text)]
+                        rows=select(field,text)
                         receipts.append({"op":op,"file":name,"field":field,"state":"found" if rows else "missing","rows":rows})
                 except (OSError,ValueError,UnicodeError):
                     receipts.append({"op":op,"file":name,"field":field,"state":"unreadable","rows":[]})
@@ -150,8 +166,13 @@ class Partner:
                 if not valid:
                     return self.record(db,project,message,"作業中に資料が変更されたため、結果を確定していません。","source_changed",style)
             lines=[reply]
-            if comparison:
-                lines+=["",comparison.strip()]
+            for field, compared in comparisons.items():
+                latest=[(name,data) for (f,name),data in checks.items() if f==field]
+                if latest!=compared:
+                    # Later checks were not part of the model's last compare;
+                    # never leave them out of the delivered conclusion.
+                    compared=latest
+                lines+=["",render(field,compared).strip()]
             for r in receipts:
                 if "file" not in r:
                     continue
@@ -186,11 +207,22 @@ class Partner:
             db.executescript(DDL)
             found=db.execute("SELECT result_state FROM desk_turn WHERE id=? AND project=?",
                              (turn_id,project)).fetchone()
-        if not found or found[0] not in {"answered","clarify"}:
+        if not found or found[0] not in {"answered","clarify","partial"}:
             raise ValueError("いまのプロジェクトで返した応答の番号を指定してください")
         if not self.social.feedback(turn_id,result=="ok"):
             raise ValueError("この応答にはすでにフィードバックがあります")
 
+
+def unresolved(receipt):
+    if "error" in receipt:
+        return True
+    if receipt["op"]=="compare":
+        return any(r["state"]!="known" for r in receipt.get("outcomes",[]))
+    return receipt.get("state") not in ("known", "found")
+
+def show_status(state):
+    return {"answered":"応答済み","clarify":"確認待ち","partial":"一部未確認",
+            "blocked":"ローカル処理を続行できず","source_changed":"資料変更・結果未確定"}.get(state,"状態未確認")
 
 def prompt_receipt(receipt):
     # The complete evidence stays with the locally rendered record. Keep the
@@ -216,20 +248,28 @@ def main():
             try:
                 with BrainEngine(folder/"local-brain.log") as brain:
                     akari=Partner(folder,brain,ghost)
-                    print(f"AKARI ｜ {a.project} ｜ ローカル起動。Ctrl+Dで終了。",flush=True)
+                    project=a.project
+                    print(f"AKARI ｜ {project} ｜ ローカル起動。:project で切替、Ctrl+Dで終了。",flush=True)
                     while not (folder/"STOP").exists():
                         text=input("kim > ").strip()
                         if not text:continue
                         try:
+                            if text.startswith(":project "):
+                                name=text.partition(" ")[2].strip()
+                                with Inbox(folder) as box:
+                                    box.history(name)
+                                project=name
+                                print(f"AKARI ｜ {project}",flush=True)
+                                continue
                             if text.startswith(":feedback "):
                                 parts=text.split()
                                 if len(parts)!=3:
                                     raise ValueError("例：:feedback <応答番号> corrected")
-                                akari.feedback(a.project,parts[1],parts[2])
+                                akari.feedback(project,parts[1],parts[2])
                                 print("AKARI > 受け取りました。",flush=True)
                                 continue
-                            r=akari.turn(a.project,text,lambda op,name:print(f"  進行: {op} {clean(name)}",flush=True))
-                            print("AKARI > "+r["text"]+"\n応答番号: "+r["id"],flush=True)
+                            r=akari.turn(project,text,lambda op,name:print(f"  進行: {op} {clean(name)}",flush=True))
+                            print("AKARI > "+r["text"]+"\n"+show_status(r["state"])+" ｜ 応答番号: "+r["id"],flush=True)
                         except ValueError as e:
                             print("AKARI > "+str(e),flush=True)
             finally:
