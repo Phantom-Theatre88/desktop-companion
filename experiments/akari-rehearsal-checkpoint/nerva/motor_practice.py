@@ -58,7 +58,7 @@ class MotorPractice:
         if not detail or detail.get('route_observed')!='clear' or detail.get('detail')!='distant':
             return None
         d=float(detail['distance'])
-        if not math.isfinite(d):return None
+        if not math.isfinite(d) or not 0.<d<20.:return None
         # Compare like with like in practice. The champion transfers to a
         # *different* context without learning there in frozen mode.
         scene=f"{seen.get('place','unknown')}:{round(d*16):d}"
@@ -91,6 +91,11 @@ class MotorPractice:
         reading=body.get('practice_readback',{})
         motion=body.get('locomotion',{})
         if reading.get('recipe')!=plan['recipe']:return {'state':'no-readback',**plan}
+        if self.rule>=7:
+            applied=(motion.get('speed_m_s'),motion.get('stride_m'),motion.get('step_period_s'))
+            if any(type(a) not in (int,float) or not math.isfinite(a) or abs(a-b)>.0001
+                   for a,b in zip(applied,plan['settings']['gait'])):
+                return {'state':'no-readback',**plan}
         if body.get('world_status') in ('body_unavailable','path_interrupted') or body.get('reflex',{}).get('contact'):
             return {'state':'excluded-environment',**plan}
         nums=(reading.get('upper'),reading.get('legs'),motion.get('travel_time_s'))
@@ -104,6 +109,10 @@ class MotorPractice:
             with self.db:
                 self.db.execute('INSERT OR IGNORE INTO nerve_practice VALUES (?,?,?,?,?,?,?,?)',
                                 (self.rule,uid,plan['scene'],plan['recipe'],*nums,int(safe)))
+                if self.rule>=7:
+                    self.db.execute('''DELETE FROM nerve_practice WHERE version=? AND trial IN (
+                        SELECT trial FROM nerve_practice WHERE version=? ORDER BY rowid DESC LIMIT -1 OFFSET 512)''',
+                        (self.rule,self.rule))
         return {**plan,'state':'recorded' if self.mode=='train' else 'frozen',
                 'upper':nums[0],'legs':nums[1],'seconds':nums[2],'safe':safe,
                 'selected_after':self.champion(self.history())}

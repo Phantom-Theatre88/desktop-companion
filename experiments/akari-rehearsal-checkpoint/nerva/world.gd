@@ -410,6 +410,8 @@ var world_beat:int=-1
 var open_room:="workroom"
 var open_layout:=false
 var autonomous_layout:=false
+var os_rehearsal:=false
+var os_rehearsal_last:Dictionary={}
 var open_quiet:=false
 var open_approach:=false
 var character_talk_text:RichTextLabel
@@ -502,6 +504,9 @@ func _ready() -> void:
 		objects[CART]=Vector3(-.72,.28,.68)
 	hip_origin_x=p("hips").x
 	load_profile()
+	if FileAccess.file_exists(dir.path_join("freeze-motor")):
+		frozen_review=true
+		motor.learning=false
 	rest_world=rig.get_bone_global_pose(indices["head"]).basis.get_rotation_quaternion()
 	var left:=Vector3(-.9,1.2,1.3)
 	var right:=Vector3(.8,1.2,1.4)
@@ -530,13 +535,14 @@ func _ready() -> void:
 			features[str(item.id)]=item
 	open_layout=world_layout.begins_with("living-open")
 	autonomous_layout=world_layout.begins_with("living-open-autonomous")
+	os_rehearsal=world_layout.begins_with("living-open-os-rehearsal")
 	if open_layout:
 		var data:Variant=JSON.parse_string(FileAccess.get_file_as_string(args[3]))
 		if not data is Dictionary or not data.has("epoch_ms") or not data.has("seed"):
 			get_tree().quit(8)
 			return
 		ledger=data
-		frozen_review=bool(ledger.get("frozen_review",false))
+		frozen_review=frozen_review or bool(ledger.get("frozen_review",false))
 		thought_trial=bool(ledger.get("thought_experiment",false))
 		brain_learning=bool(ledger.get("brain_learning",false))
 		coupled_rehearsal=bool(ledger.get("coupled_rehearsal",false))
@@ -552,7 +558,7 @@ func _ready() -> void:
 			approach.open_stride=bool(ledger.get("open_stride",false))
 			approach.torso_counter=bool(ledger.get("torso_counter",false))
 		objects["passing_fixture"]=Vector3(0.,.14,.26)
-	if world_layout in ["living-visible","living-review","living-open-visible","living-open-review","custom-review","living-open-autonomous-visible"]:
+	if world_layout in ["living-visible","living-review","living-open-visible","living-open-review","custom-review","living-open-autonomous-visible","living-open-os-rehearsal-visible"]:
 		view_only=true
 		capture_review=world_layout.ends_with("-review")
 		add_live_view()
@@ -591,7 +597,7 @@ func _ready() -> void:
 					child.position=Vector3(-2.95,1.30,3.20)
 					child.look_at(Vector3(0.,.85,.52))
 					child.fov=35.
-		get_window().title="AKARI ｜ NERVA ローカル稽古場"
+		get_window().title="AKARI OS ｜ 学習稽古場" if os_rehearsal else "AKARI ｜ NERVA ローカル稽古場"
 		var key_light:DirectionalLight3D
 		for stage_part in get_children():
 			if stage_part is DirectionalLight3D:
@@ -678,8 +684,9 @@ func _ready() -> void:
 		)
 		add_button(col,"NERVAの学習を固定／再開",func():
 			if frozen_review:return
-			motor.learning=not motor.learning
-			save_profile()
+			if not frozen_review:
+				motor.learning=not motor.learning
+				save_profile()
 		)
 		for key in objects:
 			var marker:=MeshInstance3D.new()
@@ -738,6 +745,9 @@ func advance_world() -> void:
 	var rng:=RandomNumberGenerator.new()
 	rng.seed=base_seed+world_beat*32771
 	var room_index:=int(world_beat/9.0)%3
+	if os_rehearsal:room_index=world_beat%3
+	if os_rehearsal and not ledger.has("test_fixture_z"):
+		objects[DETAIL_ITEM].z=1.02+.13*room_index
 	open_room=["workroom","passage","storage"][room_index]
 	open_quiet=rng.randf()<.14
 	open_approach=not open_quiet and rng.randf()<.026
@@ -1128,6 +1138,8 @@ func _process(raw_dt:float) -> void:
 "+str(received.get("stage_status",""))
 			if view_only:
 				info.text+="\nGhost %s ｜ NERVA %s ｜ 仮義体 %s" % [flag(not link_down),flag(motor_on),flag(body_on)]
+				if os_rehearsal and not os_rehearsal_last.is_empty():
+					info.text+="\n前の場面：%s ｜ %s" % [str(os_rehearsal_last.place),str(os_rehearsal_last.motor)]
 			if view_only and last_body_result!="":info.text+="\n前のテイク → "+last_body_result
 			if view_only and not drill_scenes.is_empty():
 				info.text=drill_line()+"\n\n"+info.text+"\n今の身体設定 "+str(training_plan.get("course_candidate",training_plan.get("recipe","対象外")))
@@ -1143,7 +1155,7 @@ func _process(raw_dt:float) -> void:
 			begin_character_talk(received.get("character_talk",{}))
 			captured=0
 			timer=0.
-		elif timer>(125. if autonomous_layout else 12.) and not heart_hud: # Local-model requests have bounded but longer deadlines.
+		elif timer>(125. if autonomous_layout or os_rehearsal else 12.) and not heart_hud: # Local-model requests have bounded but longer deadlines.
 			socket.close()
 		return
 	if phase==2:
@@ -1609,6 +1621,9 @@ func _process(raw_dt:float) -> void:
 	if phase==3:
 		var ack:Variant=read("ack")
 		if ack is Dictionary and int(ack.step)==step:
+			if ack.has("os_rehearsal"):
+				os_rehearsal_last=ack.os_rehearsal
+				if view_only:info.text+="\n"+str(os_rehearsal_last.motor)
 			drill_stats=ack.get("practice",{})
 			if drill_coach_label and ack.has("coaching"):
 				var c:Dictionary=ack.coaching

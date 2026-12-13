@@ -1,5 +1,6 @@
 """No model weights or KURA process: local boundary verification."""
 import asyncio
+from contextlib import closing
 import os
 from pathlib import Path
 import shutil
@@ -108,6 +109,45 @@ class Contract(unittest.TestCase):
                 self.assertEqual(g.experience.relevant({**seen,'visible':[]}),[])
             finally:g.memory.close()
 
+    def test_motor_carries_only_supported_improvement_into_an_unseen_room(self):
+        from nerva.motor_practice import MotorPractice
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'ghost.sqlite3'
+            def obs(room,distance):
+                return observation({'place':room,'visible':[{'id':'fixture_label','visibility':'visible',
+                    'route_observed':'clear','detail':'distant','distance':distance}]},0)
+            command={'intent':'approach','object':'fixture_label'}
+            def actual(uid,plan,quality):
+                speed,stride,period=plan['settings']['gait']
+                return {'id':uid,'world_status':'approached','constraints_ok':True,'head_yaw':.01,
+                    'requested_yaw':.01,'practice_readback':{'recipe':plan['recipe'],'samples':25,
+                    'upper':quality,'legs':quality},'locomotion':{'travel_time_s':2.,'settled':True,
+                    'footfalls':4,'support_error_m':.001,'body_xyz':[0.,.6,.5],'desired_z':.5,
+                    'speed_m_s':speed,'stride_m':stride,'step_period_s':period}}
+            with closing(sqlite3.connect(path)) as db:
+                m=MotorPractice(db,'train',version=7)
+                for j,(room,distance) in enumerate((('workroom',1.02),('storage',1.28))):
+                    for k in range(2):
+                        uid=f'{j}-{k}'
+                        plan=m.propose(obs(room,distance),command)
+                        self.assertEqual(plan['recipe'],k)
+                        proof=actual(uid,plan,1.-.12*k)
+                        self.assertEqual(m.accept(plan,{**proof,'world_status':'path_interrupted'},uid)['state'],
+                                         'excluded-environment')
+                        bad={**proof,'locomotion':{**proof['locomotion'],'stride_m':.99}}
+                        self.assertEqual(m.accept(plan,bad,uid)['state'],'no-readback')
+                        m.accept(plan,proof,uid)
+                    if j==0:self.assertEqual(m.champion(m.history()),0)
+            with closing(sqlite3.connect(path)) as db:
+                m=MotorPractice(db,'frozen',version=7)
+                self.assertEqual(len(m.history()),4)
+                new=m.propose(obs('passage',1.15),command)
+                self.assertEqual(new['recipe'],1)
+                self.assertNotIn(new['scene'],{row[0] for row in m.history()})
+                self.assertEqual(m.accept(new,actual('unseen',new,.88),'unseen')['state'],'frozen')
+                self.assertEqual(len(m.history()),4)
+                self.assertIsNone(m.propose(obs('passage',1.15),{'intent':'wait','object':''}))
+
     def test_power_off_is_neither_awake_waiting_nor_sleep_reset(self):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/'ghost.sqlite3'
@@ -149,8 +189,11 @@ class Contract(unittest.TestCase):
             self.assertEqual(asyncio.run(run(folder,os.environ['AKARI_TEST_GODOT'],True,3,LiveTestBrain)),3)
             self.assertEqual(BrainDouble.calls[1]['previous_body']['world_status'],'approached')
             self.assertEqual(BrainDouble.calls[1]['previous_body']['choice_source'],'brain_ghost')
+            self.assertEqual(BrainDouble.calls[1]['previous_body']['motor_learning']['state'],'recorded')
+            with closing(sqlite3.connect(folder/'ghost.sqlite3')) as db:
+                self.assertEqual(db.execute('SELECT COUNT(*) FROM nerve_practice WHERE version=7').fetchone()[0],1)
             self.assertEqual(asyncio.run(run(folder,os.environ['AKARI_TEST_GODOT'],True,2,LiveTestBrain)),2)
-            with sqlite3.connect(folder/'ghost.sqlite3') as db:
+            with closing(sqlite3.connect(folder/'ghost.sqlite3')) as db:
                 self.assertEqual(db.execute('SELECT COUNT(*) FROM clock_checkpoint').fetchone()[0],1)
             self.assertEqual(len(BrainDouble.calls),5)
             self.assertIsNotNone(BrainDouble.calls[3]['previous_body'])
