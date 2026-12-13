@@ -37,7 +37,7 @@ def evidence(folder, job):
 
 def new_request(inbox, job):
     row = inbox.read(job)
-    if row.get("work_state") != "done":
+    if row.get("work_state") != "done" or row.get("kind") == "compare":
         raise ValueError("完了済みの受付番号を指定してください")
     rid = secrets.token_hex(12)
     with inbox.db:

@@ -21,19 +21,19 @@ CREATE TABLE IF NOT EXISTS speech_outbox(
     created REAL NOT NULL, state TEXT NOT NULL);
 """
 GRAMMAR = r'''root ::= "{" ws "\"kind\"" ws ":" ws kind ws "," ws "\"question\"" ws ":" ws string ws "," ws "\"sources\"" ws ":" ws "[" ws (num (ws "," ws num)*)? ws "]" ws "}"
-kind ::= "\"review\"" | "\"clarify\"" | "\"unsupported\""
+kind ::= "\"review\"" | "\"compare\"" | "\"clarify\"" | "\"unsupported\""
 string ::= "\"" [^"\\\n\r]* "\""
 num ::= [1-9] [0-9]?
 ws ::= [ \t\n\r]*'''
 DEFAULT = Path.home()/".local/share/akari-independent"
 CLARIFY = "どの資料について、何を確認したいか教えてください。許可された資料だけ扱えます。"
-UNSUPPORTED = "いま受け付けられる仕事は、許可されたローカル資料から根拠を探すことです。"
+UNSUPPORTED = "いま受け付けられる仕事は、許可されたローカル資料のレビューと項目の照合です。"
 
 
 def route(engine, message, files, previous):
     prompt = (
         "<start_of_turn>user\nYou are AKARI's local Brain at her work desk. Interpret the owner's messages in Japanese or English. "
-        "Only supported work is read-only evidence extraction from the approved documents. "
+        "Only supported work is read-only evidence extraction and exact field comparison from approved documents. Use compare when asked to check whether a named field is the same or different across at least two documents. For compare return the exact field label from the request as question, not a paraphrase. "
         "Use review only when the request has a clear question and explicitly identifies the document(s), "
         "or explicitly requests all the offered files. Never expand a vague reference to all files. "
         "If the details are missing, use clarify. If asking to change/send/write files or do another kind of work, "
@@ -122,7 +122,7 @@ class Inbox:
             if raw["kind"] == "unsupported":
                 return self.finish(uid, "unsupported", UNSUPPORTED)
             ids, question = raw["sources"], raw["question"]
-            if (raw["kind"] != "review" or not isinstance(question, str) or not question.strip()
+            if (raw["kind"] not in ("review","compare") or not isinstance(question, str) or not question.strip()
                 or not question.isprintable() or len(question) > 440 or not isinstance(ids, list) or not 1 <= len(ids) <= len(files)
                 or any(type(i) is not int or not 1 <= i <= len(files) for i in ids)
                 or len(set(ids)) != len(ids)):
@@ -136,8 +136,12 @@ class Inbox:
                     return self.finish(uid, "clarify", CLARIFY)
             elif any(n.casefold() not in wording for n in names):
                 return self.finish(uid, "clarify", CLARIFY)
+            if raw["kind"]=="compare" and (len(names)<2 or not 1<=len(question.strip())<=64
+                                          or question.strip().casefold() not in wording
+                                          or (not all_requested and set(names)!={n for n in files if n.casefold() in wording})):
+                return self.finish(uid, "clarify", "照合したい項目名と、比較する資料を二つ以上指定してください。")
             try:
-                desk.submit(row["root"], question, names, job_id=uid)
+                desk.submit(row["root"], question, names, job_id=uid, kind=raw["kind"])
             except (ValueError, OSError):
                 return self.finish(uid, "blocked", "許可した資料フォルダを確認できません。")
             return self.finish(uid, "accepted", "確認を受け付けました。")
@@ -150,6 +154,17 @@ class Inbox:
                             (state, reply, uid))
         return {"id": uid, "state": state}
 
+    def history(self, project):
+        if not self.db.execute("SELECT 1 FROM project_scope WHERE id=?", (project,)).fetchone():
+            raise ValueError("未登録のプロジェクト")
+        rows=self.db.execute("SELECT id FROM inbox WHERE project=? ORDER BY created DESC,id DESC LIMIT 15",(project,))
+        out=[]
+        for row in rows:
+            state=self.read(row["id"])
+            state.pop("result",None)
+            out.append(state)
+        return out
+
     def read(self, uid):
         row = self.db.execute("SELECT id,project,state,reply FROM inbox WHERE id=?", (uid,)).fetchone()
         if row is None:
@@ -159,7 +174,7 @@ class Inbox:
             desk = WorkDesk(self.folder)
             try:
                 job = desk.status(uid)
-                response.update(work_state=job["status"], checked=job["checked"],
+                response.update(kind=job["kind"], work_state=job["status"], checked=job["checked"],
                                 sources=job["sources"], result=job["result"], note=job["note"])
             finally:
                 desk.close()
@@ -173,6 +188,7 @@ def main():
     q = sub.add_parser("project"); q.add_argument("name"); q.add_argument("root"); q.add_argument("files", nargs="+")
     q = sub.add_parser("say"); q.add_argument("project"); q.add_argument("message"); q.add_argument("--reply-to")
     sub.add_parser("read").add_argument("id")
+    sub.add_parser("history").add_argument("project")
     sub.add_parser("speak").add_argument("id")
     sub.add_parser("speech-status").add_argument("id")
     a = p.parse_args()
@@ -183,6 +199,8 @@ def main():
                 print("プロジェクトを登録しました。")
             elif a.op == "say":
                 print(inbox.say(a.project, a.message, a.reply_to))
+            elif a.op == "history":
+                print(json.dumps(inbox.history(a.project),ensure_ascii=False,indent=2))
             elif a.op == "speak":
                 from nerva.work_voice import new_request
                 print(new_request(inbox, a.id))
