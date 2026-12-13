@@ -19,6 +19,7 @@ from embodied_ghost import EmbodiedGhost
 from ghost_clock import wall_ms
 from ghost_goals import Focus
 from self_direction import propose, validate, UNAVAILABLE
+from independent_experience import ExperienceIndex
 from world_verify import dump
 from world_clock import open_world
 
@@ -39,8 +40,10 @@ def observed_route(seen):
                  x.get('route_observed') in ('clear', 'blocked', 'unverified')), 'unknown')
 
 class IndependentGhost(EmbodiedGhost):
-    def __init__(self, path):
-        super().__init__(path)
+    def __init__(self, path, *, at_ms=None):
+        super().__init__(path, at_ms=at_ms, resume_elapsed=False)
+        self.experience=ExperienceIndex(self.memory.db)
+        self.last_scene=None
         db=self.memory.db
         with db:
             db.execute("""CREATE TABLE IF NOT EXISTS independent_outcome(
@@ -99,6 +102,7 @@ async def decide(ghost, brain, seen, previous, uid):
                    'heart': {k:round(getattr(ghost.runtime,k), 3)
                              for k in ('mood','curiosity','attention','sleepiness','comfort')},
                    'previous_body': previous,
+                   'recalled_observations':ghost.experience.relevant(seen),
                    'current_focus': ghost.focus.object if ghost.focus else None}}
     memo = await asyncio.to_thread(brain.review,seen,context,{})
     seen['brain_context'] = {'priority': memo['priority'], 'summary': memo['summary']}
@@ -107,7 +111,9 @@ async def decide(ghost, brain, seen, previous, uid):
     engine=brain.form_purpose if hasattr(brain,'form_purpose') else lambda packet:propose(brain,packet)
     ghost.proposal=await asyncio.to_thread(engine,packet)
     try:
-        return ghost.dispatch(seen,max(wall_ms(),ghost._event_wall),uid)
+        answer=ghost.dispatch(seen,max(wall_ms(),ghost._event_wall),uid)
+        ghost.last_scene=seen
+        return answer
     finally:
         ghost.proposal=None
 
@@ -115,7 +121,10 @@ def accept(ghost, body, command):
     if (body.get('id') != command['id'] or body.get('step') != command['step'] or
         body.get('constraints_ok') is not True or not ghost.receive(body)):
         raise RuntimeError('Did not receive a verified result for the active intent')
-    ghost.checkpoint(at_ms=max(wall_ms(), ghost._event_wall))
+    at=max(wall_ms(),ghost._event_wall)
+    if ghost.last_scene is not None:
+        ghost.experience.remember(ghost.last_scene,command,body,at)
+    ghost.checkpoint(at_ms=at)
     summary={k:v for k,v in body.items() if k in RESULT_FIELDS}
     summary.update(verb=command['intent'],purpose=command.get('purpose',''),
                    choice_source=command.get('choice_source','ghost'))

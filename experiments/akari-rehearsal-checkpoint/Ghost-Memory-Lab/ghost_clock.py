@@ -11,7 +11,7 @@ def wall_ms():
     return time.time_ns()//1_000_000
 
 class RestartableGhost(PersistentGhost):
-    def __init__(self, path:Path, *, at_ms:int|None=None):
+    def __init__(self, path:Path, *, at_ms:int|None=None, resume_elapsed:bool=True):
         super().__init__(path)
         now=wall_ms() if at_ms is None else at_ms
         self.growth=Growth(self.memory)
@@ -38,7 +38,8 @@ class RestartableGhost(PersistentGhost):
             else:
                 self.runtime.recovery_mood=self.growth.baseline(now)
                 self.resume_gap=now-got['wall_ms']
-                self.advance(self.resume_gap)
+                if resume_elapsed:
+                    self.advance(self.resume_gap)
         else:
             self.runtime.recovery_mood=self.growth.baseline(now)
     def advance(self,dt_ms:int):

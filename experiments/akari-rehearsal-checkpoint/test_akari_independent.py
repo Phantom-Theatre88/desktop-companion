@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 from run_akari_independent import IndependentGhost, accept, decide, observation, run
+from ghost_clock import wall_ms
 
 class BrainDouble:
     """Only replaces inference. Keeps an exact record of what the Brain received."""
@@ -71,6 +72,56 @@ class Contract(unittest.TestCase):
                 after=asyncio.run(decide(g,SelfBrain(),observation(raw,0),g.last_body,'attempt2'))
                 self.assertEqual(after['intent'],'inspect')
                 self.assertNotEqual(after['id'],d['id'])
+            finally:g.memory.close()
+
+    def test_observed_experience_outlives_other_actions_and_informs_novel_subject(self):
+        class RecallBrain(BrainDouble):
+            def form_purpose(self,p):
+                if p['recalled_observations']:
+                    return {'verb':'inspect','target':'unseen-card','purpose':'Learn its markings without assuming its route'}
+                return {'verb':'approach','target':'unseen-card','purpose':'Read a new card'}
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'ghost.sqlite3'
+            g=IndependentGhost(path)
+            at=wall_ms()
+            prior={'place':'east-room','visible':[{'id':'old-card','visible_form':'signal_panel'}]}
+            cmd={'id':'older-approach','intent':'approach','object':'old-card','purpose':'Read earlier label'}
+            measured={'constraints_ok':True,'world_status':'path_interrupted',
+                      'locomotion':{'distance_advanced_m':.114}}
+            g.experience.remember(prior,cmd,measured,at)
+            g.experience.remember(prior,{**cmd,'id':'outage'},{**measured,'world_status':'body_unavailable'},at)
+            g.runtime.curiosity=.9
+            # Another, unrelated action is now the 'last result'.
+            idle=asyncio.run(decide(g,BrainDouble(),observation({'visible':[]},0),None,'idle'))
+            accept(g,{'id':'idle','step':0,'object':'','world_status':'idle','constraints_ok':True},idle)
+            g.memory.close()
+            g=IndependentGhost(path)
+            try:
+                seen=observation({'visible':[{'id':'unseen-card','visibility':'visible','kind':'item',
+                    'visible_form':'signal_panel','distance':1.1,'brightness':.8,'route_observed':'clear'}]},0)
+                recalled=g.experience.relevant(seen)
+                self.assertEqual(len(recalled),1)
+                self.assertEqual(recalled[0]['match'],'similar_observed_form')
+                self.assertEqual(recalled[0]['measured_travel_m'],.114)
+                d=asyncio.run(decide(g,RecallBrain(),seen,g.last_body,'new-point'))
+                self.assertEqual((d['intent'],d['choice_source']),('inspect','brain_ghost'))
+                self.assertEqual(g.experience.relevant({**seen,'visible':[]}),[])
+            finally:g.memory.close()
+
+    def test_power_off_is_neither_awake_waiting_nor_sleep_reset(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'ghost.sqlite3'
+            at=wall_ms()
+            g=IndependentGhost(path, at_ms=at)
+            g.runtime.boredom=.49
+            g.runtime.sleepiness=.27
+            g.checkpoint(at_ms=at)
+            g.memory.close()
+            g=IndependentGhost(path,at_ms=at+12*3600_000)
+            try:
+                self.assertEqual(g.resume_gap,12*3600_000)
+                self.assertAlmostEqual(g.runtime.boredom,.49)
+                self.assertAlmostEqual(g.runtime.sleepiness,.27)
             finally:g.memory.close()
 
     @unittest.skipUnless(os.environ.get('AKARI_TEST_GODOT') and
