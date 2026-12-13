@@ -20,6 +20,7 @@ from ghost_clock import wall_ms
 from ghost_goals import Focus
 from self_direction import propose, validate, UNAVAILABLE
 from independent_experience import ExperienceIndex
+from workdesk import WorkDesk
 from world_verify import dump
 from world_clock import open_world
 
@@ -134,6 +135,25 @@ def accept(ghost, body, command):
     ghost.last_body=summary
     return summary
 
+def work_step(folder):
+    desk=WorkDesk(folder)
+    try:return desk.step()
+    finally:desk.close()
+
+async def work_loop(folder, stop, interval=1.):
+    # File review is independent of Brain model latency or body animation.
+    while not stop.is_set() and not (folder/'STOP').exists():
+        update=await asyncio.to_thread(work_step,folder)
+        if update:print(f"Work {update[0]} | {update[1]}",flush=True)
+        try:await asyncio.wait_for(stop.wait(),timeout=interval)
+        except TimeoutError:pass
+
+async def work_only(folder):
+    stop=asyncio.Event()
+    loop=asyncio.get_running_loop()
+    for sig in (signal.SIGINT,signal.SIGTERM):loop.add_signal_handler(sig,stop.set)
+    await work_loop(folder,stop)
+
 async def run(folder, godot, headless, cycles, brain_factory=BrainEngine):
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     stop = asyncio.Event()
@@ -151,6 +171,7 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine):
         ghost = IndependentGhost(folder/'ghost.sqlite3')
         step = 0
         status = 'failed'
+        work=asyncio.create_task(work_loop(folder,stop))
         try:
             previous = ghost.last_body  # Context only; the old motor command is never replayed.
             ipc = folder/('character-' + token)
@@ -177,8 +198,10 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine):
                         print(f'{step} | Ghost: {command["intent"]} | NERVA: {previous["world_status"]}', flush=True)
             status = 'stopped'
         finally:
+            stop.set()
+            try:await work
+            finally:ghost.memory.close()
             dump(folder/'status.json', {'state':status,'run':token,'verified_results':step})
-            ghost.memory.close()
             for sig in (signal.SIGINT, signal.SIGTERM):
                 loop.remove_signal_handler(sig)
     return step
@@ -210,10 +233,12 @@ def main():
     p.add_argument('--godot', default=os.environ.get('AKARI_GODOT', shutil.which('godot') or
                                                      '/Applications/Godot.app/Contents/MacOS/Godot'))
     p.add_argument('--headless', action='store_true')
+    p.add_argument('--work-only', action='store_true', help='process approved local file work without a model or character')
     p.add_argument('--cycles', type=int, default=0, help='limit for verification only; normally runs until stopped')
     a = p.parse_args()
     if a.cycles < 0: p.error('cycles must be nonnegative')
-    asyncio.run(run(a.data_dir.expanduser().resolve(), a.godot, a.headless, a.cycles))
+    folder=a.data_dir.expanduser().resolve()
+    asyncio.run(work_only(folder) if a.work_only else run(folder,a.godot,a.headless,a.cycles))
 
 if __name__ == '__main__':
     main()
