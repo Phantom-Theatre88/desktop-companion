@@ -121,7 +121,17 @@ def extract_section(markdown, heading):
 
 
 def latest_notes(markdown):
-    # The owner keeps concise handoffs in this dedicated page. Never put the
-    # full notebook, earlier turns, project files or Ghost memories on the wire.
-    nonblank = [line.strip() for line in markdown.splitlines() if line.strip()]
-    return "\n".join(line[:360] for line in nonblank[-3:])[-740:]
+    # Keep complete newest paragraphs. Never present an older note as the latest
+    # after silently dropping an oversized newer entry.
+    blocks = [part.strip() for part in re.split(r"\n[ \t]*\n", markdown.strip()) if part.strip()]
+    selected = []
+    remaining = 740
+    for block in reversed(blocks[-3:]):
+        separator = 2 if selected else 0
+        if len(block) + separator > remaining:
+            if not selected:
+                raise MemoryUnavailable("最新の仕事メモが長すぎます。要点を740文字以内の段落に分けてください。")
+            break
+        selected.append(block)
+        remaining -= len(block) + separator
+    return "\n\n".join(reversed(selected))

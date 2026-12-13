@@ -5,7 +5,7 @@ import unittest
 
 from akari_desk import Partner, RestartableGhost
 from nerva.conversation import Inbox
-from nerva.notion_memory import MemoryUnavailable, NotionMemory
+from nerva.notion_memory import MemoryUnavailable, NotionMemory, latest_notes
 from test_akari_desk import BrainTransport
 
 LOCK="11111111-1111-4111-8111-111111111111"
@@ -23,7 +23,7 @@ class NotionDouble(NotionMemory):
         pid=path.split("/")[1]
         if payload:
             value=payload["children"][0]["paragraph"]["rich_text"][0]["text"]["content"]
-            self.pages[pid]+="\n"+value
+            self.pages[pid]+="\n\n"+value
             return {"results":[{"type":"paragraph","paragraph":{"rich_text":[{"plain_text":value}]}}]}
         return {"object":"page_markdown","id":pid,"markdown":self.pages[pid],
                 "truncated":self.broken,"unknown_block_ids":[]}
@@ -90,3 +90,9 @@ class TestNotionDesk(unittest.TestCase):
                 self.assertNotIn("完了です",r["text"])
             finally:
                 ghost.memory.close()
+
+    def test_memory_keeps_complete_recent_entries(self):
+        entries = ["古い " + "旧" * 310, "前回 " + "前" * 310, "最新 " + "新" * 310]
+        self.assertEqual(latest_notes("\n\n".join(entries)), "\n\n".join(entries[1:]))
+        with self.assertRaises(MemoryUnavailable):
+            latest_notes("以前の記録。\n\n" + "新" * 741)

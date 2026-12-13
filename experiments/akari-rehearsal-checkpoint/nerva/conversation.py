@@ -225,6 +225,7 @@ def main():
     q = sub.add_parser("project"); q.add_argument("name"); q.add_argument("root"); q.add_argument("files", nargs="+")
     q = sub.add_parser("lock"); q.add_argument("project"); q.add_argument("file")
     q = sub.add_parser("notion"); q.add_argument("project"); q.add_argument("lock_page"); q.add_argument("heading"); q.add_argument("notes_page")
+    sub.add_parser("notion-check").add_argument("project")
     q = sub.add_parser("say"); q.add_argument("project"); q.add_argument("message"); q.add_argument("--reply-to")
     sub.add_parser("read").add_argument("id")
     sub.add_parser("history").add_argument("project")
@@ -242,6 +243,15 @@ def main():
             elif a.op == "notion":
                 inbox.bind_notion(a.project,a.lock_page,a.heading,a.notes_page)
                 print("Notionの参照先を登録しました。通信確認はデスク起動後に行います。")
+            elif a.op == "notion-check":
+                from nerva.notion_memory import NotionMemory
+                binding=inbox.notion_binding(a.project)
+                if not binding:
+                    raise ValueError("このプロジェクトにNotionの参照先がありません")
+                result=NotionMemory().read(binding)
+                for label, key in (("聖典・LOCK","lock"),("仕事記憶","work_notes")):
+                    item=result[key]
+                    print(f"{label}：取得確認 / {item['version']} / {item['url']}")
             elif a.op == "say":
                 print(inbox.say(a.project, a.message, a.reply_to))
             elif a.op == "history":
