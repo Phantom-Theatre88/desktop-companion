@@ -14,6 +14,9 @@ CREATE TABLE IF NOT EXISTS project_scope(
     id TEXT PRIMARY KEY, root TEXT NOT NULL, files TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS project_lock(
     project TEXT PRIMARY KEY REFERENCES project_scope(id), file TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS project_notion(
+    project TEXT PRIMARY KEY REFERENCES project_scope(id), lock_page TEXT NOT NULL,
+    lock_heading TEXT NOT NULL, notes_page TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS inbox(
     id TEXT PRIMARY KEY, project TEXT NOT NULL, message TEXT NOT NULL,
     root TEXT NOT NULL, files TEXT NOT NULL, created REAL NOT NULL,
@@ -93,6 +96,23 @@ class Inbox:
         with self.db:
             self.db.execute("""INSERT INTO project_lock VALUES (?,?)
                 ON CONFLICT(project) DO UPDATE SET file=excluded.file""", (project,filename))
+
+    def bind_notion(self, project, lock_page, heading, notes_page):
+        from nerva.notion_memory import page_id
+        self.history(project)
+        lock_page, notes_page = page_id(lock_page), page_id(notes_page)
+        if lock_page == notes_page or not 1 <= len(heading) <= 160 or not heading.isprintable():
+            raise ValueError("聖典の見出しと、別の仕事記憶ページを指定してください")
+        with self.db:
+            self.db.execute("""INSERT INTO project_notion VALUES (?,?,?,?)
+                ON CONFLICT(project) DO UPDATE SET lock_page=excluded.lock_page,
+                lock_heading=excluded.lock_heading, notes_page=excluded.notes_page""",
+                (project, lock_page, heading, notes_page))
+
+    def notion_binding(self, project):
+        row = self.db.execute("""SELECT lock_page,lock_heading,notes_page
+            FROM project_notion WHERE project=?""", (project,)).fetchone()
+        return tuple(row) if row else None
 
     def say(self, project, message, parent=None):
         message = " ".join(message.split())
@@ -204,6 +224,7 @@ def main():
     sub = p.add_subparsers(dest="op", required=True)
     q = sub.add_parser("project"); q.add_argument("name"); q.add_argument("root"); q.add_argument("files", nargs="+")
     q = sub.add_parser("lock"); q.add_argument("project"); q.add_argument("file")
+    q = sub.add_parser("notion"); q.add_argument("project"); q.add_argument("lock_page"); q.add_argument("heading"); q.add_argument("notes_page")
     q = sub.add_parser("say"); q.add_argument("project"); q.add_argument("message"); q.add_argument("--reply-to")
     sub.add_parser("read").add_argument("id")
     sub.add_parser("history").add_argument("project")
@@ -218,6 +239,9 @@ def main():
             elif a.op == "lock":
                 inbox.bind_lock(a.project,a.file)
                 print("ローカルLOCKを登録しました。")
+            elif a.op == "notion":
+                inbox.bind_notion(a.project,a.lock_page,a.heading,a.notes_page)
+                print("Notionの参照先を登録しました。通信確認はデスク起動後に行います。")
             elif a.op == "say":
                 print(inbox.say(a.project, a.message, a.reply_to))
             elif a.op == "history":
