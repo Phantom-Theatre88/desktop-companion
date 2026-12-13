@@ -191,3 +191,26 @@ NERVAがその意図をローカルのCharacterへ渡し、Characterが画面の
 渡せる。表示に失敗しても、相手が読んだとみなさず、端末で代読しない。
 端末は依頼・結果番号・進行の確認に使う。音声・発声時の口パクは無効。
 `akari_desk.py` 単独は診断用で、AKARI OS の完成経路ではない。
+
+
+#### 確認用：既存のMacローカルOllamaに接続
+
+別ターミナルでOllamaをMac内に限定して起動する。すでにインストール
+されている `gemma2:2b` のみ。モデルの取得やクラウドへの切替は行わない。
+
+```sh
+OLLAMA_NO_CLOUD=1 OLLAMA_HOST=127.0.0.1:11435 ollama serve
+```
+
+AKARIの起動端末で次を設定し、上のGodot付き起動コマンドを使う。
+未設定では従来のllama.cppのまま。
+
+```sh
+export AKARI_BRAIN_BACKEND=ollama AKARI_OLLAMA_PORT=11435
+```
+
+会話・自発的な言葉・作業判断は同じBrainが扱う。モデルから受け取る
+「言葉」と「操作の提案」だけを別欄にし、言葉を命令として実行しない。
+操作の許可と根拠は既存のデスク処理で検証する。検証できない仕事を
+完了扱いしない。Ollamaの[構造化出力](https://docs.ollama.com/api/generate)を使う。
+Gemma 2 2Bの判断の質・Mac上のGodotを含む全経路を保証する設定ではない。

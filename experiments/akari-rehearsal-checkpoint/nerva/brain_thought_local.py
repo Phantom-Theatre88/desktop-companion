@@ -1,6 +1,7 @@
 """An actual locally generated Brain appraisal, not an animation recipe."""
 import argparse,contextlib,hashlib,json,os,re,secrets,socket,subprocess,time,urllib.request
 from pathlib import Path
+from nerva.ollama_local import OllamaLocal
 
 HERE=Path(__file__).resolve().parent
 RULES=HERE/"brain_rules_v1.md"
@@ -24,11 +25,18 @@ class BrainEngine:
         self.rules=RULES.read_text()
         self.rules_sha256=hashlib.sha256(self.rules.encode()).hexdigest()
         self.engine_path=Path(os.environ.get("AKARI_LLAMA_SERVER",str(DEFAULT_BASE))).expanduser()
-        self.model=local_model()
+        self.backend=os.environ.get("AKARI_BRAIN_BACKEND","llama")
+        if self.backend not in {"llama","ollama"}:
+            raise ValueError("AKARI_BRAIN_BACKEND は llama または ollama")
+        self.ollama=OllamaLocal(context_tokens) if self.backend=="ollama" else None
+        self.model=None if self.ollama else local_model()
+        self.engine_label="Gemma 2 2B / local Ollama" if self.ollama else "Gemma 2 2B / llama.cpp local"
         self.client=urllib.request.build_opener(urllib.request.ProxyHandler({}))
         self.online=False
         self.secret=secrets.token_urlsafe(24)
     def request(self, path, obj=None, timeout=4):
+        if self.ollama:
+            return self.ollama.request(path,obj,timeout)
         if self.proc is None or self.proc.poll() is not None:raise RuntimeError("local Brain process is down")
         req=urllib.request.Request("http://127.0.0.1:"+str(self.port)+path,
                                    data=None if obj is None else json.dumps(obj,ensure_ascii=False).encode(),
@@ -36,6 +44,10 @@ class BrainEngine:
         with self.client.open(req,timeout=timeout) as r:
             return json.loads(r.read(131072))
     def __enter__(self):
+        if self.ollama:
+            self.ollama.start()
+            self.online=True
+            return self
         if not self.engine_path.is_file() or not self.model.is_file():raise FileNotFoundError("Missing local llama-server or Gemma 2 model")
         with socket.socket() as sock:
             sock.bind(("127.0.0.1",0));self.port=sock.getsockname()[1]
@@ -55,6 +67,8 @@ class BrainEngine:
             self.__exit__(None,None,None);raise
     def __exit__(self,*exc):
         self.online=False
+        if self.ollama:
+            self.ollama.ready=False
         if self.proc and self.proc.poll() is None:
             self.proc.terminate()
             try:self.proc.wait(timeout=5)
@@ -120,7 +134,7 @@ class BrainEngine:
                 and kind in ("coupled_route","body_return") and facts["route_observed"]=="clear"):
             constraint="continue_task"
         effective=constraint or raw_choice
-        return {"engine":"Gemma 2 2B / llama.cpp local","priority":effective,"model_priority":raw_choice,
+        return {"engine":self.engine_label,"priority":effective,"model_priority":raw_choice,
                 "safety_constraint":constraint,"summary":summary,"observed":facts,"elapsed_ms":round(1000*(time.monotonic()-start)),
                 "rules_sha256":self.rules_sha256}
 def smoke():
