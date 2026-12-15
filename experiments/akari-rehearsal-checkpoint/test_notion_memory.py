@@ -96,3 +96,37 @@ class TestNotionDesk(unittest.TestCase):
         self.assertEqual(latest_notes("\n\n".join(entries)), "\n\n".join(entries[1:]))
         with self.assertRaises(MemoryUnavailable):
             latest_notes("以前の記録。\n\n" + "新" * 741)
+
+    def test_new_session_resumes_explicit_notion_draft_with_current_evidence(self):
+        from nerva.notion_memory import draft_handoff
+        class LocalBrain:
+            ollama=True
+            def request(self, path, payload, timeout):
+                assert '集合時刻：17:30' in payload["prompt"]
+                assert '連絡文を作る' in payload["prompt"]
+                return {"content":json.dumps({"operation":{"kind":"draft","file":0,
+                        "field":"集合連絡","content":"17:30に舞台袖に集合してください。"},
+                        "utterance":{"kind":"silent","text":""}},ensure_ascii=False)}
+        with TemporaryDirectory() as temp:
+            root=Path(temp)
+            (root/"notice.txt").write_text("集合時刻：17:30。集合場所：舞台袖。",encoding="utf-8")
+            notion=NotionDouble()
+            ghost=RestartableGhost(root/"ghost.sqlite3",resume_elapsed=False)
+            try:
+                with Inbox(root) as box:
+                    box.register("舞台",root,["notice.txt"])
+                    box.bind_notion("舞台",LOCK,"制作LOCK",NOTES)
+                # A remote checkpoint, but no local prior conversation or draft.
+                notion.remember((LOCK,"制作LOCK",NOTES),draft_handoff("notice.txtを根拠に集合連絡文を作る。"))
+                result=Partner(root,LocalBrain(),ghost,notion).turn("舞台","前回の続き")
+                self.assertEqual(result["state"],"drafted")
+                self.assertIn("17:30",result["text"])
+                self.assertIn("舞台袖",result["text"])
+                self.assertIn("成果物：",result["text"])
+                self.assertIn("L1:",result["text"])
+                self.assertEqual((root/"notice.txt").read_text(), "集合時刻：17:30。集合場所：舞台袖。")
+                notion.remember((LOCK,"制作LOCK",NOTES),draft_handoff("未登録.txtを根拠に連絡文を作る。"))
+                self.assertEqual(Partner(root,LocalBrain(),ghost,notion)
+                                 .turn("舞台","前回の続き")["state"],"clarify")
+            finally:
+                ghost.memory.close()

@@ -102,6 +102,28 @@ class NotionMemory:
         return page_url(pid)
 
 
+RESUME_DRAFT_PREFIX = "再開（下書き・未採用）："
+_SAVED_NOTE = re.compile(r"^AKARIメモ [0-9T:+Z-]+ \[[0-9a-f]{12}\] ")
+
+
+def draft_handoff(text):
+    value=text.strip()
+    if not 1<=len(value)<=280 or not value.isprintable():
+        raise ValueError("次の下書き作業を1〜280文字で指定してください")
+    return RESUME_DRAFT_PREFIX+value
+
+
+def latest_draft_handoff(work_notes):
+    # Only the newest paragraph and the explicit draft marker can define a
+    # continuation. Narrative notes never turn into commands.
+    blocks=re.split(r"\n[ \t]*\n",work_notes.strip())
+    latest=_SAVED_NOTE.sub("",blocks[-1].strip(),count=1)
+    if not latest.startswith(RESUME_DRAFT_PREFIX):
+        return None
+    task=latest[len(RESUME_DRAFT_PREFIX):].strip()
+    return task if 1<=len(task)<=280 and task.isprintable() else None
+
+
 def fingerprint(value):
     return sha256(value.encode("utf-8")).hexdigest()[:12]
 
