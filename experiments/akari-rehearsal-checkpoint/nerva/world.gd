@@ -1615,7 +1615,7 @@ func _process(raw_dt:float) -> void:
 			gesture_peak=maxf(gesture_peak,without_style.angle_to(rig.get_bone_pose_rotation(indices["head"])))
 		var social:Dictionary=received.get("social_expression",{})
 		var chest_before:Quaternion=rig.get_bone_pose_rotation(indices["chest"])
-		var social_on:bool=not social.is_empty() and motor_on and body_on and not new_cart_notice() and str(received.intent)=="wait"
+		var social_on:bool=not social.is_empty() and motor_on and body_on and not new_cart_notice() and str(received.intent) in ["wait","inspect"]
 		if social_on:
 			var openness:=clampf(float(social.get("openness",0.)),0.,1.)
 			var attention:=clampf(float(social.get("attention",0.)),0.,1.)
@@ -1623,9 +1623,10 @@ func _process(raw_dt:float) -> void:
 			var follow:=smoothstep(.14,.42,timer)*(1.-smoothstep(.64,.95,timer))
 			# Eye/neck orientation leads the torso. Nothing is tied to a word,
 			# sound frame or animation clip. Text-only means the jaw stays at rest.
-			rotate_from_neutral("leftEye",eye_pitch-.025*attention*rise,aim_eye*.24,0.)
-			rotate_from_neutral("rightEye",eye_pitch-.025*attention*rise,aim_eye*.24,0.)
-			rotate_from_neutral("head",nod-.33*pitch*quality-.06*attention*rise,aim_head*.28,.04*openness*rise)
+			if str(received.intent)=="wait":
+				rotate_from_neutral("leftEye",eye_pitch-.025*attention*rise,aim_eye*.24,0.)
+				rotate_from_neutral("rightEye",eye_pitch-.025*attention*rise,aim_eye*.24,0.)
+				rotate_from_neutral("head",nod-.33*pitch*quality-.06*attention*rise,aim_head*.28,.04*openness*rise)
 			rig.set_bone_pose_rotation(indices["chest"],chest_before*Quaternion(Vector3.RIGHT,-.094*openness*follow))
 		advance_withdrawal(dt)
 		if attempting_free and free_motor.phase!=0:

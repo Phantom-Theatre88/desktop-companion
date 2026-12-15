@@ -30,6 +30,30 @@ class DailyDeskBody(unittest.TestCase):
                 history=ghost.memory.trend(None,"own_social_expression","daily_desk",10**14)
                 self.assertEqual(history["count"],1)
 
+    def test_first_meeting_is_generated_and_only_consumed_after_display(self):
+        class LocalBrain(BrainDouble):
+            def request(self,path,payload,timeout):
+                prompt=payload["prompt"]
+                assert "落ち着いたお調子者" in prompt and "Kim（キム）" in prompt
+                assert '"reason": "kim_invited_first_meeting"' in prompt
+                return {"content":json.dumps({"op":"answer","file":0,"field":"",
+                                              "reply":"やあ、Kim。ここ、なんか落ち着くね。"})}
+        with TemporaryDirectory() as tmp:
+            folder=Path(tmp)
+            ghost=IndependentGhost(folder/"ghost.sqlite3")
+            with closing(ghost.memory):
+                desk=Partner(folder,LocalBrain(),ghost)
+                ghost.runtime.sleepiness=.0
+                ghost.runtime.comfort=.65
+                world={"place":"akari-room"}
+                self.assertIsNone(desk.first_meeting(lambda:True,world=world))
+                self.assertEqual(desk.first_meeting(world=world)[0],"やあ、Kim。ここ、なんか落ち着くね。")
+                self.assertEqual(ghost.memory.db.execute("SELECT COUNT(*) FROM desk_first_meeting").fetchone()[0],0)
+                desk.finish_first_meeting()
+            again=IndependentGhost(folder/"ghost.sqlite3")
+            with closing(again.memory):
+                self.assertIsNone(Partner(folder,LocalBrain(),again).first_meeting(world=world))
+
     def test_talk_receipt_checks_viewport_result_not_send(self):
         original="[b]根拠の文言[/b]\n15時"
         packed=talk.pack({"text":original,"id":"test-talk","expression":{"openness":.21,"attention":.5}})

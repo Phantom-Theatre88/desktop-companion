@@ -237,7 +237,9 @@ def daily_body_result(ghost, command, result):
 
 
 async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_factory=None,
-              *, desk_project=None, desk_stream=None, rehearsal=False, motor_mode="train", free_body=False):
+              *, desk_project=None, desk_stream=None, rehearsal=False, motor_mode="train", free_body=False, meet_kim=False):
+    if meet_kim and (not desk_project or rehearsal or free_body):
+        raise ValueError("Kimとの初対面は通常のデスクでのみ使えます")
     rehearsal=rehearsal or free_body
     if motor_mode not in ("train", "frozen", "baseline", "off"):
         raise ValueError("Invalid local motor mode")
@@ -357,9 +359,14 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                             command = {**command, 'motor_practice':plan}
                         presentation = None
                         unsolicited = None
+                        first_meeting = False
                         is_safe_talk=command['intent'] not in ('protective_hold','cart_avoid','cart_watch')
-                        if desk and is_safe_talk and not queued and command['intent']=='wait' and not command['object']:
-                            unsolicited=desk.initiate(input_waiting,defer=True)
+                        if desk and not queued and command['intent'] in ('wait','inspect'):
+                            if meet_kim:
+                                unsolicited=desk.first_meeting(input_waiting,world=seen)
+                                first_meeting=unsolicited is not None
+                            if unsolicited is None and command['intent']=='wait' and not command['object']:
+                                unsolicited=desk.initiate(input_waiting,defer=True)
                         if desk and is_safe_talk and (queued or unsolicited):
                             words=queued.pop(0)["text"] if queued else unsolicited[0]
                             act=desk.social.talk_intent(words,command['id']+'-talk',
@@ -371,7 +378,7 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                                 unsolicited=None
                             else:
                                 command={**command,'character_talk':encoded}
-                                if command['intent']=='wait' and not command['object']:
+                                if first_meeting or (command['intent']=='wait' and not command['object']):
                                     command['social_expression']=encoded["expression"]
                         if not desk and not rehearsal and (not headless or media_factory is not None):
                             if command['intent'] in ('wait','inspect','acknowledge'):
@@ -417,7 +424,10 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                                 body_expressed=daily_body_result(ghost,command,result)
                             desk.last_character_talk=desk.social.talk_outcome(command['character_talk']['id'],displayed)
                             if unsolicited and displayed:
-                                desk.finish_initiative()
+                                if first_meeting:
+                                    desk.finish_first_meeting()
+                                else:
+                                    desk.finish_initiative()
                             # Terminal is a diagnostic and an input channel, not
                             # a fallback output pretending the Character spoke.
                             print("Character | "+("テキスト表示確認" if displayed else "テキスト表示未確認"),flush=True)
@@ -501,13 +511,15 @@ def main():
     p.add_argument('--rehearsal', action='store_true', help='varied local Godot conditions in the same AKARI OS')
     p.add_argument('--freeze-motor', action='store_true', help='use the learned controller without updating it in evaluation')
     p.add_argument('--free-body', action='store_true', help='local directional movement practice; no route script')
+    p.add_argument("--meet-kim",action="store_true",help="Kimとの初対面を設定。通常起動のみ")
     a = p.parse_args()
+    if a.meet_kim and (not a.project or a.rehearsal or a.free_body):p.error("--meet-kim requires a normal --project session")
     if a.free_body and a.freeze_motor:p.error('--freeze-motor applies to the existing gait rig, not free-body practice')
     if a.work_only and a.project: p.error('--project needs the body runtime')
     if a.cycles < 0: p.error('cycles must be nonnegative')
     folder=a.data_dir.expanduser().resolve()
     asyncio.run(work_only(folder) if a.work_only else run(folder,a.godot,a.headless,a.cycles,desk_project=a.project,
-        rehearsal=a.rehearsal,free_body=a.free_body,motor_mode="frozen" if a.freeze_motor else "train"))
+        rehearsal=a.rehearsal,free_body=a.free_body,meet_kim=a.meet_kim,motor_mode="frozen" if a.freeze_motor else "train"))
 
 if __name__ == '__main__':
     main()

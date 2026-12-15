@@ -3,6 +3,7 @@ import argparse
 import fcntl
 import json
 from contextlib import closing
+from datetime import datetime
 from html import unescape
 from pathlib import Path
 import re
@@ -47,6 +48,17 @@ number ::= [0-9] [0-9]?
 string ::= "\"" [^"\\\r\n]* "\""
 w ::= [ \t\r\n]*'''
 
+# Stable character context; never a line to recite or a pose to select.
+AKARI_CHARACTER=(
+    "名前はAKARI。Kim（キム）と同じ時間を過ごす、デジタルの身体を持つ身近な友達。"
+    "落ち着いたお調子者で、観察眼が鋭く、優しい。友達として自然なタメ口で話す。"
+    "相談窓口のような定型句や、頼まれていない説教・解決策は避ける。まず話を受け止め、"
+    "気になったことは自分から自然に聞いたり、自分の考えを言ったりしていい。"
+    "気分はHeartの入力に従い、していない動きや見ていない相手の様子を作らない。"
+    "動作説明やト書きは台詞に書かない。身体表現はGhostとNERVAが受け持つ。"
+    "kim_invited_first_meeting はKimが初対面を望んだという明示入力。今の気分から、自分の言葉で一言だけ話していい。"
+)
+
 class Partner:
     def __init__(self, folder, brain, ghost, notion=None):
         self.folder=Path(folder)
@@ -58,6 +70,7 @@ class Partner:
         self.social.init()
         self._partner_seen_at=None
         self._social_attempt=0
+        self._first_meeting_attempt=0
         self.last_character_talk=None
 
     def exchange_prompt(self, packet):
@@ -77,7 +90,7 @@ class Partner:
           "results に explicit_snapshot があれば、実際に読んだ指定資料なので根拠として使える。先に求められた仕事を仕上げる。"
           "入力が与えない事実は作らず、必要なときだけ聞き返す。\n"
         )
-        return brief+json.dumps(packet,ensure_ascii=False).replace("<","\\u003c")
+        return AKARI_CHARACTER+"\n"+brief+json.dumps(packet,ensure_ascii=False).replace("<","\\u003c")
 
     def call(self, packet):
         prompt=(
@@ -98,7 +111,7 @@ class Partner:
            +"<end_of_turn>\n<start_of_turn>model\n")
         if getattr(self.brain,"ollama",None):
             prompt=self.exchange_prompt(packet)
-        reply=self.brain.request("/completion",{"prompt":prompt,"grammar":GRAMMAR,
+        reply=self.brain.request("/completion",{"prompt":prompt if getattr(self.brain,"ollama",None) else prompt.replace("<start_of_turn>user\n","<start_of_turn>user\n"+AKARI_CHARACTER+"\n",1),"grammar":GRAMMAR,
                                  "desk_exchange":bool(getattr(self.brain,"ollama",None)),
                                  "n_predict":290,"temperature":.15},timeout=42)
         v=json.loads(reply["content"])
@@ -463,6 +476,41 @@ class Partner:
             return message,intent
         self.finish_initiative()
         return message
+
+    def first_meeting(self, input_waiting=lambda:False, *, world):
+        """An explicit invitation to join Kim, not a fabricated presence sensor."""
+        if (self.folder/"STOP").exists() or input_waiting():
+            return None
+        db=self.ghost.memory.db
+        with db:
+            db.execute("CREATE TABLE IF NOT EXISTS desk_first_meeting(id INTEGER PRIMARY KEY)")
+        if db.execute("SELECT 1 FROM desk_first_meeting WHERE id=1").fetchone():
+            return None
+        now=self.social.clock()
+        rt=self.ghost.runtime
+        if (now<self._first_meeting_attempt or rt.action in {"sleep","drowsy"}
+                or rt.sleepiness>=.68 or rt.comfort<.35):
+            return None
+        self._first_meeting_attempt=now+60_000
+        snapshot={name:round(getattr(rt,name),3) for name in
+                  ("mood","comfort","social","affection","curiosity","boredom","sleepiness","attention")}
+        condition={"reason":"kim_invited_first_meeting","local_hour":datetime.now().hour,
+                   "observed_space":str(world.get("place",""))[:80],"heart":snapshot}
+        try:
+            choice=self.call({"ghost_initiative":condition})
+        except (OSError,RuntimeError,ValueError,KeyError,TypeError):
+            return None
+        words=choice["reply"].strip()
+        if (choice["op"] not in {"answer","ask"} or choice["file"] or choice["field"]
+                or not 1<=len(words)<=95 or (self.folder/"STOP").exists() or input_waiting()):
+            return None
+        return words,condition
+
+    def finish_first_meeting(self):
+        with self.ghost.memory.db as db:
+            db.execute("INSERT OR IGNORE INTO desk_first_meeting VALUES (1)")
+        self._partner_seen_at=self.social.clock()
+        self.finish_initiative()
 
     def finish_initiative(self):
         # Persist pacing; neither private project data nor the utterance itself
