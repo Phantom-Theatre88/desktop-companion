@@ -42,7 +42,7 @@ from world_clock import open_world
 PERCEPT_FIELDS = frozenset(('id', 'visibility', 'kind', 'distance', 'brightness',
     'relative_m', 'bearing_rad', 'visible_form', 'observed_approach_m_s', 'identity',
     'meaning_unknown', 'route_observed', 'detail', 'foot_in_path', 'heading_toward_feet',
-    'observed_lateral_speed_m_s', 'public_call'))
+    'observed_lateral_speed_m_s', 'public_call', 'optics'))
 RESULT_FIELDS = frozenset(('world_status', 'constraints_ok', 'object'))
 
 def observation(raw, step):
@@ -146,13 +146,12 @@ class IndependentGhost(EmbodiedGhost):
                 any(o['id']==target and o.get('route_observed')=='clear' for o in seen['visible']))
 
 async def decide(ghost, brain, seen, previous, uid):
-    if seen.get('free_body'):
-        # Own visually grounded memory changes Heart before Brain sees the current state.
-        seen['object_notices']=ghost.object_attunement.look(seen,ghost.runtime)
+    # Perceptual experience belongs to AKARI, not the rehearsal flag.
+    seen['object_notices']=ghost.object_attunement.look(seen,ghost.runtime)
     context = {'kind': 'autonomous_observation', 'path': observed_route(seen),
                'autonomous_observation': {
                    'place': seen['place'],
-                   'visible': [{k:o[k] for k in ('id','kind','distance','visible_form','meaning_unknown','route_observed','relative_m','public_call','brightness','observed_approach_m_s','observed_lateral_speed_m_s') if k in o}
+                   'visible': [{k:o[k] for k in ('id','kind','distance','visible_form','meaning_unknown','route_observed','relative_m','public_call','brightness','observed_approach_m_s','observed_lateral_speed_m_s','optics') if k in o}
                                for o in seen['visible']][:12],
                    'heart': {k:round(getattr(ghost.runtime,k), 3)
                              for k in ('mood','curiosity','attention','sleepiness','comfort')},
@@ -180,8 +179,8 @@ def accept(ghost, body, command):
     at=max(wall_ms(),ghost._event_wall)
     if ghost.last_scene is not None:
         ghost.experience.remember(ghost.last_scene,command,body,at)
-        if ghost.last_scene.get('free_body') and ghost.object_attunement.remember(ghost.last_scene,command,body):
-            print(f'物の経験を記憶 | {command["step"]+1} | 実際に確認した表示：{body["observed_indicator"]}',flush=True)
+        if ghost.object_attunement.remember(ghost.last_scene,command,body):
+            print(f'物の経験を記憶 | {command["step"]+1} | 視線を合わせて確かめた特徴',flush=True)
     ghost.checkpoint(at_ms=at)
     summary={k:v for k,v in body.items() if k in RESULT_FIELDS}
     summary.update(place=(ghost.last_scene or {}).get('place','akari-room'),verb=command['intent'],purpose=command.get('purpose',''),

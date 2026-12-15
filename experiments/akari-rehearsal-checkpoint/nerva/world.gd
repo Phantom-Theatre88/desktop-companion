@@ -624,6 +624,9 @@ func _ready() -> void:
 			features[str(item.id)]=item
 	open_layout=world_layout.begins_with("living-open")
 	autonomous_layout=world_layout.begins_with("living-open-autonomous")
+	if autonomous_layout:
+		objects["item_a"]=Vector3(-.54,1.16,1.25)
+		objects["item_b"]=Vector3(.53,1.21,1.39)
 	os_free=world_layout.begins_with("living-open-os-free")
 	os_rehearsal=os_free or world_layout.begins_with("living-open-os-rehearsal")
 	if os_free:
@@ -697,7 +700,7 @@ func _ready() -> void:
 					child.position=Vector3(-2.95,1.30,3.20)
 					child.look_at(Vector3(0.,.85,.52))
 					child.fov=35.
-		get_window().title="AKARI OS ｜ 学習稽古場" if os_rehearsal else "AKARI ｜ NERVA ローカル稽古場"
+		get_window().title="AKARI OS ｜ 学習稽古場" if os_rehearsal else ("AKARI OS ｜ ローカル" if autonomous_layout else "AKARI ｜ NERVA ローカル稽古場")
 		var key_light:DirectionalLight3D
 		for stage_part in get_children():
 			if stage_part is DirectionalLight3D:
@@ -797,39 +800,57 @@ func _ready() -> void:
 				motor.learning=not motor.learning
 				save_profile()
 		)
-		for key in objects:
-			var marker:=MeshInstance3D.new()
-			var ball:=SphereMesh.new()
-			ball.radius=.06
-			ball.height=.12
-			marker.mesh=ball
-			if key==DETAIL_ITEM or key==CART:
-				var face:=BoxMesh.new()
-				face.size=Vector3(.20,.12,.095) if key==DETAIL_ITEM else Vector3(.36,.48,.29)
-				var yellow:=StandardMaterial3D.new()
-				yellow.albedo_color=Color("#ecc06f") if key==DETAIL_ITEM else Color("#839cab")
-				face.material=yellow
-				marker.mesh=face
-				if os_free and key==DETAIL_ITEM:
-					free_signal_material=yellow
-					yellow.emission=Color("#ffd467")
-					free_signal_light=OmniLight3D.new()
-					free_signal_light.light_color=Color("#ffd467")
-					free_signal_light.light_energy=.58
-					free_signal_light.omni_range=.70
-					free_signal_light.position=Vector3(0.,-.08,-.12)
-					marker.add_child(free_signal_light)
-			if key=="visitor" and (os_free or drill_scenes.any(func(x):return x.size()>7)):
-				var figure:=CapsuleMesh.new()
-				figure.radius=.15
-				figure.height=1.64
-				var blue:=StandardMaterial3D.new()
-				blue.albedo_color=Color("#769cc8")
-				figure.material=blue
-				marker.mesh=figure
-			marker.position=objects[key]
-			add_child(marker)
-			object_markers[key]=marker
+	for key in objects:
+		if not view_only and (not autonomous_layout or key not in ["item_a","item_b"]):continue
+		var marker:=MeshInstance3D.new()
+		var ball:=SphereMesh.new()
+		ball.radius=.06
+		ball.height=.12
+		marker.mesh=ball
+		if key==DETAIL_ITEM or key==CART:
+			var face:=BoxMesh.new()
+			face.size=Vector3(.20,.12,.095) if key==DETAIL_ITEM else Vector3(.36,.48,.29)
+			var yellow:=StandardMaterial3D.new()
+			yellow.albedo_color=Color("#ecc06f") if key==DETAIL_ITEM else Color("#839cab")
+			face.material=yellow
+			marker.mesh=face
+			if os_free and key==DETAIL_ITEM:
+				free_signal_material=yellow
+				yellow.emission=Color("#ffd467")
+				free_signal_light=OmniLight3D.new()
+				free_signal_light.light_color=Color("#ffd467")
+				free_signal_light.light_energy=.58
+				free_signal_light.omni_range=.70
+				free_signal_light.position=Vector3(0.,-.08,-.12)
+				marker.add_child(free_signal_light)
+		if autonomous_layout and key in ["item_a","item_b"]:
+			var prop:=BoxMesh.new()
+			prop.size=Vector3(.20,.11,.08) if key=="item_a" else Vector3(.12,.24,.12)
+			var finish_material:=StandardMaterial3D.new()
+			finish_material.albedo_color=Color("#898a95") if key=="item_a" else Color("#677863")
+			prop.material=finish_material
+			marker.mesh=prop
+		if key=="visitor" and (os_free or drill_scenes.any(func(x):return x.size()>7)):
+			var figure:=CapsuleMesh.new()
+			figure.radius=.15
+			figure.height=1.64
+			var blue:=StandardMaterial3D.new()
+			blue.albedo_color=Color("#769cc8")
+			figure.material=blue
+			marker.mesh=figure
+		marker.position=objects[key]
+		add_child(marker)
+		object_markers[key]=marker
+func optical_features(key:String)->Dictionary:
+	if not autonomous_layout or key not in ["item_a","item_b"]:return {}
+	var marker:MeshInstance3D=object_markers.get(key)
+	if marker==null or not marker.mesh is BoxMesh:return {}
+	var box:=marker.mesh as BoxMesh
+	var surface:=box.material as StandardMaterial3D
+	if surface==null:return {}
+	return {"shape":"rectangular", "extent_cm":[roundi(box.size.x*100.),roundi(box.size.y*100.),roundi(box.size.z*100.)],
+		"color":surface.albedo_color.to_html(false)}
+
 func write(name:String,payload:Dictionary) -> void:
 	if coached_course and name=="finish":
 		var path:=dir.path_join("body-finish-%d.json"%int(payload.step))
@@ -883,7 +904,7 @@ func advance_world() -> void:
 func object_is_visible(key:String,mid_motion:=false)->bool:
 	if os_free:return free_visitor_visible if key=="visitor" else key in [DETAIL_ITEM,"障害物"]
 	if autonomous_layout:
-		return key in ["paper","lamp",DETAIL_ITEM]
+		return key in ["paper","lamp",DETAIL_ITEM,"item_a","item_b"]
 	if not unfamiliar_mode.is_empty():
 		if key==DETAIL_ITEM:return not (unfamiliar_mode=="unfamiliar-revoked" and unfamiliar_changed)
 		if key=="visitor":return true
@@ -1195,6 +1216,10 @@ func _process(raw_dt:float) -> void:
 					"observed_approach_m_s":.58 if open_approach and k=="passing_fixture" else 0.,
 					"identity":config.get("identity",(unfamiliar_actor_name if not unfamiliar_mode.is_empty() else "visit-avatar-A") if k=="visitor" else null),
 					"meaning_unknown":bool(config.get("meaning_unknown",str(k).begins_with("unlabeled_"))) or (k==DETAIL_ITEM and not unfamiliar_mode.is_empty())})
+				var optics:=optical_features(str(k))
+				if not optics.is_empty():
+					percepts[-1]["optics"]=optics
+					percepts[-1]["meaning_unknown"]=true
 				if os_free and k in [DETAIL_ITEM,"visitor"]:
 					var relative:=p0-avatar.position
 					var range_horizontal:=Vector2(relative.x,relative.z).length()
@@ -1772,6 +1797,7 @@ func _process(raw_dt:float) -> void:
 				"guard_intervened":scope_guard,"body_revision":action}
 			if coupled_rehearsal:seen_revision["same_scene"]=coupled_history.duplicate(true)
 			write("finish",{"free_motion":free_readback,"body_feedback":body_feedback_rows.duplicate(true),"scope_outcome":scope_outcome,"unfamiliar_outcome":unfamiliar_outcome,"partner_outcome":partner_outcome,"revision_readback":seen_revision,"motor":physical,"locomotion":locomotion,"reflex":reflex.duplicate(true),"cart_gaze":gaze,"step":step,"id":received.id,"object":target,"world_status":status,
+				"inspected_optics":optical_features(target) if status=="observed" and str(received.intent)=="inspect" else {},
 				"observed_indicator":("lit" if free_lit else "dark") if os_free and target==DETAIL_ITEM and status=="observed" and str(received.intent)=="inspect" else null,
 				"head_yaw":yaw,"first_yaw":first_yaw,"peak_yaw":peak_yaw,"peak_pitch":peak_pitch,"requested_yaw":requested,
 				"practice_readback":practice_meter.snapshot(),"pose_seam":seam_stats.duplicate(true),"pose_transition_enabled":pose_transition_enabled,

@@ -199,9 +199,37 @@ class Contract(unittest.TestCase):
             self.assertIsNotNone(BrainDouble.calls[3]['previous_body'])
             for call in BrainDouble.calls:
                 ids={o['id'] for o in call['visible']}
-                self.assertTrue(ids.issubset({'paper','lamp','fixture_label'}),ids)
+                self.assertTrue(ids.issubset({'paper','lamp','fixture_label','item_a','item_b'}),ids)
             self.assertFalse(any(folder.rglob('practice-scenes.json')))
             with Inbox(folder) as box:
                 self.assertIn('搬入は14時', box.read(work_id)['result'])
+
+    @unittest.skipUnless(os.environ.get("AKARI_TEST_GODOT") and
+        (Path(__file__).parent/"assets"/"pixiv-baseline.vrm").is_file(), "requires local Godot and avatar")
+    def test_normal_mode_inspection_returns_mesh_evidence_and_restores_memory(self):
+        class InspectBrain(BrainDouble):
+            def form_purpose(self, packet):
+                candidate=next(o for o in packet["visible"] if o["id"]=="item_a")
+                assert candidate["meaning_unknown"] is True
+                assert candidate["optics"]=={"shape":"rectangular","extent_cm":[20,11,8],"color":"898a95"}
+                assert not candidate.get("visible_form")
+                return {"verb":"inspect","target":candidate["id"],"purpose":"Observe an unfamiliar surface"}
+        with tempfile.TemporaryDirectory() as tmp:
+            folder=Path(tmp)
+            BrainDouble.calls.clear()
+            g=IndependentGhost(folder/"ghost.sqlite3")
+            g.runtime.curiosity=.88
+            g.runtime.sleepiness=.0
+            g.checkpoint()
+            g.memory.close()
+            engine=os.environ["AKARI_TEST_GODOT"]
+            for expected in ["unexamined","familiar_feature"]:
+                self.assertEqual(asyncio.run(run(folder,engine,True,1,InspectBrain)),1)
+                notice=next(n for n in BrainDouble.calls[-1]["object_recognition"] if n["target"]=="item_a")
+                self.assertEqual(notice["recognition"],expected)
+                self.assertFalse((folder/"rehearsal-environment").exists())
+            with closing(sqlite3.connect(folder/"ghost.sqlite3")) as db:
+                self.assertIn(("rectangular:20x11x8","color:898a95"),
+                    db.execute("SELECT shape,feature FROM observed_object_features").fetchall())
 
 if __name__=='__main__':unittest.main(verbosity=2)
