@@ -39,6 +39,8 @@ DESK_CONTEXT_TOKENS=4096
 DIRECT_CHECK=re.compile(r"照合して|比較して|確認して|調べて|探して|読んで|検証して|"
                         r"\b(?:check|compare|inspect|look up|verify|read)\b",re.I)
 
+NAMED_QUESTION=re.compile(r"教えて(?:ください)?|何時|いつ|どこ|どちら|何ですか|わかりますか|分かりますか|[？?]",re.I)
+
 GRAMMAR=r'''root ::= "{" w "\"op\"" w ":" w op w "," w "\"file\"" w ":" w number w "," w "\"field\"" w ":" w string w "," w "\"reply\"" w ":" w string w "}"
 op ::= "\"find\"" | "\"check\"" | "\"compare\"" | "\"answer\"" | "\"ask\"" | "\"draft\""
 number ::= [0-9] [0-9]?
@@ -175,8 +177,9 @@ class Partner:
                 lock={"file":lockfile,"excerpt":body.strip(),"version":version[:12]}
             # Bring explicitly requested material into the local Brain's view;
             # it still decides what to say and which next action to propose.
+            requested_check=bool(DIRECT_CHECK.search(message) or (named_files and NAMED_QUESTION.search(message)))
             explicit=named_snapshot(scope["root"],files,named_files,previous_draft or message,
-                                    drafting=draft_requested,requested_check=bool(DIRECT_CHECK.search(message))) if getattr(self.brain,"ollama",None) else []
+                                    drafting=draft_requested,requested_check=requested_check) if getattr(self.brain,"ollama",None) else []
             for receipt,version in explicit:
                 name=receipt["file"]
                 if name in digests and digests[name]!=version:
@@ -214,7 +217,7 @@ class Partner:
                     break
                 if (self.folder/"STOP").exists():
                     return self.record(db,project,message,"停止を受け取りました。未完了です。","stopped",style)
-                if (step==0 and not receipts and named_files and DIRECT_CHECK.search(message)
+                if (step==0 and not receipts and named_files and requested_check
                         and choice["op"]=="answer" and getattr(self.brain,"ollama",None)):
                     # Give the Brain one actual observation about its incomplete
                     # attempt; the model still chooses whether to read or ask.

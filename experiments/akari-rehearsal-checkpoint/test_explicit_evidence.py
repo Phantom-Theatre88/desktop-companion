@@ -23,3 +23,32 @@ class NamedEvidenceTest(unittest.TestCase):
             self.assertEqual(observe("basis.txt",False),[])
             (p/"basis.txt").write_text("長"*1200)
             self.assertEqual(observe("basis.txtを確認して"),[])
+
+
+    def test_normal_question_reads_only_the_named_approved_file(self):
+        from akari_desk import Partner, RestartableGhost
+        from nerva.conversation import Inbox
+        class LocalTransport:
+            ollama=True
+            def request(self, path, body, timeout):
+                return {"content": '{"operation":null,"utterance":{"kind":"reply","text":"19時"}}'}
+        with TemporaryDirectory() as root:
+            p=Path(root).resolve()
+            (p/"notice.txt").write_text("集合時刻：17:30。集合場所：舞台袖。",encoding="utf-8")
+            (p/"unrelated.txt").write_text("別件：表示してはいけない",encoding="utf-8")
+            with Inbox(p) as box:
+                box.register("AKARI",p,["notice.txt","unrelated.txt"])
+            ghost=RestartableGhost(p/"ghost.sqlite3",resume_elapsed=False)
+            try:
+                desk=Partner(p,LocalTransport(),ghost)
+                reply=desk.turn("AKARI","notice.txtの集合時刻と場所を教えて。")
+                self.assertEqual(reply["state"],"answered")
+                self.assertIn("17:30",reply["text"])
+                self.assertIn("舞台袖",reply["text"])
+                self.assertNotIn("19時",reply["text"])
+                self.assertNotIn("別件",reply["text"])
+                skipped=desk.turn("AKARI","notice.txtを読まずに集合場所を教えて。")
+                self.assertEqual(skipped["state"],"partial")
+                self.assertNotIn("舞台袖",skipped["text"])
+            finally:
+                ghost.memory.close()

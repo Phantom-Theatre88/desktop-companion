@@ -3,7 +3,7 @@ import re
 
 from nerva.workdesk import read_source
 
-NEGATED=re.compile(r"(?:読|確認|照合|調査|検証|参照|検索)[^。！!？?\n]{0,9}(?:ないで|せず|不要|禁止|しない|はいけない)|\b(?:don't|do not|without|never)\b",re.I)
+NEGATED=re.compile(r"(?:読|確認|照合|調査|検証|参照|検索)[^。！!？?\n]{0,9}(?:ないで|せず|不要|禁止|しない|はいけない|なしで|ずに)|\b(?:don't|do not|without|never)\b",re.I)
 
 
 def named_snapshot(root, allowed, named, request, *, drafting, requested_check):
