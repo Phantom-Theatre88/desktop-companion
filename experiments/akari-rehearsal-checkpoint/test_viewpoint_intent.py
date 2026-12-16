@@ -1,5 +1,6 @@
 import asyncio
 import os
+import random
 from pathlib import Path
 import tempfile
 import unittest
@@ -7,6 +8,8 @@ from unittest.mock import patch
 
 from run_akari_independent import IndependentGhost, accept, decide, observation, run
 from nerva.viewpoint_evidence import result
+from nerva.open_intent import OwnIntent
+from nerva.whole_body import WholeBody
 from nerva.ollama_local import schema_for
 from nerva.self_direction import BODY_GRAMMAR
 from test_akari_independent import BrainDouble
@@ -70,3 +73,35 @@ class ViewpointIntentTest(unittest.IsolatedAsyncioTestCase):
             print("VIEWPOINT_ROUND_TRIP",records[0]["viewpoint"],flush=True)
             self.assertIn(records[0]["world_status"],{"viewpoint_shifted","viewpoint_unavailable","viewpoint_guarded"})
             self.assertEqual(WantsView.received[-1]["viewpoint"],records[0]["viewpoint"])
+
+
+    @unittest.skipUnless(os.environ.get("AKARI_TEST_GODOT") and
+        (Path(__file__).parent/"room"/"room.glb").is_file(),"needs Godot and private original room")
+    async def test_retained_support_is_used_for_original_room_vantage(self):
+        # Hold AKARI's earlier expressed purpose fixed here. This verifies
+        # the physical path, not whether the model chose it spontaneously.
+        class Vantage(BrainDouble):
+            def form_purpose(self,packet):
+                return OwnIntent("I want to see the room from another position.","change my viewpoint")
+        with tempfile.TemporaryDirectory() as d:
+            entries=[]
+            original=WholeBody.__init__
+            rng=random.Random(210156)
+            def init(self,db):
+                original(self,db,rng)
+            def collect(g,body,cmd):
+                out=accept(g,body,cmd)
+                if cmd["intent"]=="change_view":
+                    entries.append(out)
+                return out
+            with patch("run_akari_independent.accept",collect),patch.object(WholeBody,"__init__",init):
+                self.assertEqual(await run(Path(d),os.environ["AKARI_TEST_GODOT"],True,18,
+                                           Vantage,original_room=True),18)
+            retained=[x for x in entries if (x.get("whole_body_experience") or {}).get(
+                "support_geometry",{}).get("persisted_position")]
+            print("ACTUAL_RETAINED_VANTAGE", [(x["viewpoint"]["status"],
+                  x["whole_body_experience"]["support_geometry"]["root_delta_m"]) for x in retained],flush=True)
+            self.assertTrue(retained, "A safe measured vantage change should not always be reset")
+            self.assertTrue(all(x["world_status"]=="viewpoint_shifted" for x in retained))
+            self.assertTrue(all(not x["whole_body_experience"]["support_geometry"]["load_transfer_confirmed"]
+                                for x in retained))

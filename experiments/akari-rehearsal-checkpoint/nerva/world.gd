@@ -1724,6 +1724,7 @@ func _process(raw_dt:float) -> void:
 		# arrival time nor the action to take comes from the learner.
 		if drill_box_scene and not new_cart_notice() and timer<1.26:return
 		if not encounter_mode.is_empty():encounter_sample=encounter_now(0.)
+		if autonomous_layout:whole.restore_retained_support()
 		if restored_room:refresh_restored_room_sight()
 		var percepts:Array=[]
 		for k in objects:
@@ -1815,7 +1816,6 @@ func _process(raw_dt:float) -> void:
 		if restored_room and indices.has("leftEye") and indices.has("rightEye"):
 			payload["ocular_actuation"]=true
 		if autonomous_layout:
-			whole.restore_retained_support()
 			payload["own_body_sense"]=own_body_sense()
 			payload["whole_support"]=whole.sample_contact()
 		write("seen",payload)
@@ -1828,7 +1828,7 @@ func _process(raw_dt:float) -> void:
 			received=command
 			if whole!=null:
 				whole.finish_probe()
-				if str(received.intent)!="sense_body" or not received.has("whole_trial"):
+				if str(received.intent) not in ["sense_body","change_view"] or not received.has("whole_trial"):
 					whole.release_retained_support()
 			daily_motion_seq=0
 			daily_motion_key=""
@@ -2609,7 +2609,9 @@ func _process(raw_dt:float) -> void:
 				var relative:Vector3=observed_point-avatar.position
 				inspection_view={"relative_m":[relative.x,relative.y,relative.z]}
 			if whole!=null:
-				if str(received.intent)=="sense_body" and received.has("whole_trial") and motor_on and body_on and not new_cart_notice() and not room_prop_contacts_body():
+				# The same support checks apply when AKARI wants a different
+				# vantage. Do not undo a verified shift before it can see.
+				if str(received.intent) in ["sense_body","change_view"] and received.has("whole_trial") and motor_on and body_on and not new_cart_notice() and not room_prop_contacts_body():
 					whole_sample=whole.retain_supported_probe(whole_sample)
 				whole.finish_probe()
 			var step_readback:Dictionary={}
