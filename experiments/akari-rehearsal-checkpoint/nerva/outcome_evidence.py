@@ -14,6 +14,24 @@ def measured(value, low, high):
     return round(value, 3) if type(value) in (float, int) and isfinite(value) and low <= value <= high else None
 
 
+def gaze_readback(command, actual, intervention):
+    """Send measured neck orientation, not a guessed eye fixation."""
+    from math import pi, remainder
+    target=command.get("object")
+    if (command.get("intent")!="inspect" or not target or actual.get("object")!=target
+            or actual.get("id")!=command.get("id") or actual.get("step")!=command.get("step")
+            or actual.get("constraints_ok") is not True or intervention!="none_reported"
+            or actual.get("world_status") not in {"observed","not_aligned"}):
+        return None
+    head,asked=actual.get("head_yaw"),actual.get("requested_yaw")
+    if not all(type(x) in (float,int) and isfinite(x) and abs(x)<=pi+.00001 for x in (head,asked)):
+        return None
+    error=abs(remainder(head-asked,2*pi))
+    return {"target":target,"head_yaw_rad":round(head,4),"target_yaw_rad":round(asked,4),
+            "yaw_error_rad":round(error,4),
+            "aligned":error<.18 and actual["world_status"]=="observed"}
+
+
 def evidence(command, actual):
     status = actual.get("world_status")
     reflex = mapping(actual.get("reflex"))

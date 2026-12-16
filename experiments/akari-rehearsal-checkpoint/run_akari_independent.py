@@ -34,7 +34,7 @@ from view_memory import ViewMemory
 from body_learning import BodyLearning, numbers
 from nerva.whole_body import WholeBody, AXES, stance_state
 from object_words import ObjectWords, lesson_input
-from outcome_evidence import evidence as outcome_evidence, for_ghost
+from outcome_evidence import evidence as outcome_evidence, for_ghost, gaze_readback
 from object_attunement import ObjectAttunement
 from motor_practice import MotorPractice
 from free_practice import FreePractice, FreeCadence
@@ -453,6 +453,9 @@ def accept(ghost, body, command):
     ghost.checkpoint(at_ms=at)
     summary={k:v for k,v in feedback.items() if k in RESULT_FIELDS}
     summary['evidence']=receipt
+    measured_gaze=gaze_readback(command,body,receipt['intervention'])
+    if measured_gaze is not None:
+        summary['head_orientation']=measured_gaze
     if command.get('intent') in {'sense_body','change_view'}:
         if command.get('whole_trial') is not None:
             seen_body=ghost.whole.observe(command['id'],command['whole_trial'],feedback.get('whole_sample'),
