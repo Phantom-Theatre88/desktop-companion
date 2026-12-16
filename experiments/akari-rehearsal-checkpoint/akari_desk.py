@@ -110,7 +110,7 @@ class Partner:
                 "あなたは日本語の文書を作るAKARIです。依頼は既に承認済みです。"
                 "相手にそのまま渡せる完成した文面を書いてください。ファイル名、作業の約束、許可の聞き直しは本文に書かない。"
                 "日時や場所など、依頼を満たすために資料に明記された事実を本文に含める。書いていない事実は足さない。"
-                "本当に情報が足りないときだけ質問する。完成した文面はutteranceのreply、operationはnull。\n"
+                "本当に情報が足りないときだけ質問する。完成文は utterance={kind:reply,text:文面}、確認が必要なら kind:ask。operation は null。\n"
                 +json.dumps(packet,ensure_ascii=False).replace("<","\\u003c"))
         brief=(
           "あなたはAKARIのBrain。入力のowner（相手の発言）に日本語で応答し、自分について聞かれたらHeartを参考に自分の言葉で答える。"
@@ -280,7 +280,12 @@ class Partner:
             reply="確認できた範囲を返します。残りは判定していません。"
             draft=None
             missing_observation=None
-            for step in range(MAX_STEPS):
+            # Resume the stored, owner-approved deliverable rather than
+            # asking the model to answer the bare phrase "前回の続き".
+            can_author_from_snapshot = (bool(getattr(self.brain,"ollama",None))
+                and bool(named_files) and all(not unresolved(r) for r in receipts)
+                and named_files=={r["file"] for r in receipts if "file" in r})
+            for step in range(0 if previous_draft and can_author_from_snapshot else MAX_STEPS):
                 if (self.folder/"STOP").exists():
                     return self.record(db,project,message,"停止を受け取りました。未完了です。","stopped",style)
                 on_step("thinking",str(step+1))
@@ -405,11 +410,11 @@ class Partner:
                         "project_lock":lock,"verified_evidence":[prompt_receipt(r) for r in receipts]})
                 except (OSError,RuntimeError,ValueError,KeyError,TypeError):
                     candidate=None
-                if candidate and candidate["op"]=="answer":
+                if candidate and candidate["op"] in ("answer","draft"):
                     words=remove_draft_status_line(candidate["reply"])
                     if (draft_has_body(words)
-                            and not candidate["file"] and not candidate["field"]):
-                        draft=("引継ぎからの下書き" if previous_draft else "依頼された下書き",
+                            and not candidate["file"] and (candidate["op"]=="draft" or not candidate["field"])):
+                        draft=(candidate["field"] or ("引継ぎからの下書き" if previous_draft else "依頼された下書き"),
                                words,{f:digests[f] for f in named_files})
                         outcome="drafted"
                         reply="資料を確認し、未採用の下書きを保存しました。"
