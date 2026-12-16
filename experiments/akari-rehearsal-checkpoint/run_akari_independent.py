@@ -34,7 +34,7 @@ from view_memory import ViewMemory
 from body_learning import BodyLearning, numbers
 from nerva.whole_body import WholeBody, AXES, stance_state
 from object_words import ObjectWords, lesson_input
-from outcome_evidence import evidence as outcome_evidence, for_ghost, gaze_readback, joint_sense_readback
+from outcome_evidence import evidence as outcome_evidence, for_ghost, gaze_readback, joint_sense_readback, inspection_effect
 from object_attunement import ObjectAttunement
 from motor_practice import MotorPractice
 from free_practice import FreePractice, FreeCadence
@@ -456,6 +456,9 @@ def accept(ghost, body, command):
     measured_gaze=gaze_readback(command,body,receipt['intervention'])
     if measured_gaze is not None:
         summary['head_orientation']=measured_gaze
+    effect=inspection_effect(command,body,receipt['intervention'])
+    if effect is not None:
+        summary['intent_effect']=effect
     joint_readback=joint_sense_readback(command,body,receipt['intervention'])
     if joint_readback is not None:
         summary['joint_sense']=joint_readback

@@ -32,6 +32,31 @@ def gaze_readback(command, actual, intervention):
             "aligned":error<.18 and actual["world_status"]=="observed"}
 
 
+def inspection_effect(command, actual, intervention):
+    """Compare one existing intent to its observable effect, not just pose activity."""
+    target=command.get("object")
+    if command.get("intent")!="inspect" or not target:
+        return None
+    if (actual.get("id")!=command.get("id") or actual.get("step")!=command.get("step")
+            or actual.get("object")!=target or actual.get("constraints_ok") is not True):
+        return None
+    result={"intended":"see_target","target":target}
+    if intervention!="none_reported":
+        return {**result,"state":"blocked","reason":intervention}
+    status=actual.get("world_status")
+    if status=="occluded":
+        return {**result,"state":"not_achieved","reason":"target_occluded"}
+    if status=="not_aligned":
+        return {**result,"state":"not_achieved","reason":"view_not_aligned"}
+    gaze=gaze_readback(command,actual,intervention)
+    relative=mapping(actual.get("inspection_view")).get("relative_m")
+    if (not gaze or not gaze["aligned"] or not isinstance(relative,list) or len(relative)!=3
+            or any(type(x) not in (int,float) or not isfinite(x) or abs(x)>100 for x in relative)):
+        return {**result,"state":"unconfirmed","reason":"missing_sensory_evidence"}
+    return {**result,"state":"achieved","observed_relative_m":[round(x,4) for x in relative],
+            "yaw_error_rad":gaze["yaw_error_rad"]}
+
+
 def joint_sense_readback(command, actual, intervention):
     """One terminal receipt for an issued sensory request. No claimed motion without a measured delta."""
     part=command.get("body_sense_part")
