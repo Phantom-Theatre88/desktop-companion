@@ -1,0 +1,51 @@
+import asyncio
+import os
+from pathlib import Path
+import tempfile
+import unittest
+
+from nerva.open_intent import OwnIntent, _decode, bind
+from nerva.outcome_evidence import endpoint_effect
+from run_akari_independent import run
+from test_akari_independent import BrainDouble
+
+
+class SurfaceEffect(unittest.TestCase):
+    def test_effect_is_literal_and_exact_target_must_be_visible(self):
+        fields={"part":"leftHand","target":"box","relation":"near_surface"}
+        candidate=_decode({"purpose":"Feel how far I can reach","method":None,"effect":fields},embodied=True)
+        self.assertIsNone(bind(candidate,[{"id":"other","visibility":"visible"}],True)[0])
+        self.assertIsNone(bind(candidate,[{"id":"box","visibility":"visible","kind":"person"}],True)[0])
+        self.assertFalse(_decode({"purpose":"Try something","method":"Wait","effect":fields},embodied=True).valid)
+        frame,_=bind(candidate,[{"id":"box","visibility":"visible"}],True)
+        self.assertEqual(frame["endpoint_effect"],{"part":"leftHand","relation":"near_surface"})
+        frame.update(id="test",step=3)
+        receipt={"id":"test","step":3,"object":"box","constraints_ok":True,
+                 "endpoint_result":{"part":"leftHand","object":"other","relation":"near_surface",
+                                    "state":"near_surface","gap_before_m":.02,"gap_after_m":.002}}
+        self.assertEqual(endpoint_effect(frame,receipt,"none_reported")["state"],"unconfirmed")
+        receipt["endpoint_result"]["object"]="box"
+        self.assertEqual(endpoint_effect(frame,receipt,"none_reported")["state"],"achieved")
+        receipt["endpoint_result"]["gap_after_m"]=-.001
+        self.assertEqual(endpoint_effect(frame,receipt,"none_reported")["state"],"unconfirmed")
+
+    @unittest.skipUnless(os.environ.get("AKARI_TEST_GODOT"),"requires local Godot")
+    def test_real_room_surface_effect_returns_to_same_brain_cycle(self):
+        class InputFixture(BrainDouble):
+            calls=[]
+            outcome=None
+            def form_purpose(self, packet):
+                if len(self.calls)==1:
+                    observed=next(x for x in packet["visible"] if x["id"]=="item_a")
+                    return OwnIntent("See how close my hand can come",None,
+                        effect={"part":"leftHand","target":observed["id"],"relation":"near_surface"})
+                type(self).outcome=packet.get("previous_body",{}).get("intent_effect")
+                return OwnIntent("Consider the result","Wait")
+        with tempfile.TemporaryDirectory() as t:
+            self.assertEqual(asyncio.run(run(Path(t),os.environ["AKARI_TEST_GODOT"],True,2,InputFixture)),2)
+        result=InputFixture.outcome
+        self.assertIsNotNone(result)
+        print("BODY_RETURN",result,flush=True)
+        self.assertEqual(result["target"],"item_a")
+        self.assertEqual(result["state"],"not_achieved")
+        self.assertEqual(result["meaning"],"fingertip_proxy_distance_only")

@@ -1931,13 +1931,29 @@ func _process(raw_dt:float) -> void:
 				joint_sense_result=readback
 				joint_sense_result["part"]=part
 		if str(received.intent)=="body_effect" and received.get("endpoint_effect") is Dictionary and timer>.12:
+			var goal:Dictionary=received.endpoint_effect
 			var result:Dictionary={"state":"unavailable"}
-			if autonomous_layout and motor_on and body_on and whole!=null and received.get("body_sense_enabled")==true:
-				result=whole.endpoint_motion(received.endpoint_effect,smoothstep(.12,.65,timer))
-			if timer>=.68:
+			var enabled:bool=autonomous_layout and motor_on and body_on and whole!=null and received.get("body_sense_enabled")==true
+			if goal.get("relation")=="near_surface":
+				var part:=str(goal.get("part",""))
+				var side:="left" if part=="leftHand" else ("right" if part=="rightHand" else "")
+				var marker:MeshInstance3D=object_markers.get(target)
+				if endpoint_result.get("state") in ["guarded","target_lost"]:
+					result=endpoint_result
+				elif not object_is_visible(target,true) or marker==null or not marker.is_visible_in_tree():
+					result={"state":"target_lost"}
+				elif enabled and not side.is_empty():
+					result=whole.approach_hand_surface(side,target,marker,smoothstep(.12,.65,timer),object_markers.values())
+				result["part"]=part
+				result["object"]=target
+				result["relation"]="near_surface"
 				endpoint_result=result
-				endpoint_result["part"]=received.endpoint_effect.get("part")
-				endpoint_result["direction"]=received.endpoint_effect.get("direction")
+			elif enabled:
+				result=whole.endpoint_motion(goal,smoothstep(.12,.65,timer))
+			if timer>=.68 and not goal.has("relation"):
+				endpoint_result=result
+				endpoint_result["part"]=goal.get("part")
+				endpoint_result["direction"]=goal.get("direction")
 		var joint_sample:Variant=received.get("motor_sample")
 		if exploring and joint_sample is Array and joint_sample.size()==2 and indices.has("leftLowerArm") and indices.has("leftHand"):
 			var a:float=float(joint_sample[0])

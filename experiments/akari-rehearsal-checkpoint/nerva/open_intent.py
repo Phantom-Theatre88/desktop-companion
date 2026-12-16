@@ -14,6 +14,13 @@ BODY_REQUEST_GRAMMAR = GRAMMAR.replace(
     r'"\"purpose\"" ws ":" ws value ws "," ws "\"method\""',r'"\"translation\""'
 ).replace("open-intent-contract","direct-body-translation-contract")
 
+EMBODIED_GRAMMAR = GRAMMAR.replace(
+    r'"\"method\"" ws ":" ws value ws "}"',
+    r'"\"method\"" ws ":" ws value ws "," ws "\"effect\"" ws ":" ws effect ws "}"',
+).replace("open-intent-contract","embodied-relation-contract") + r"""
+effect ::= "null" | "{" ws "\"part\"" ws ":" ws string ws "," ws "\"target\"" ws ":" ws string ws "," ws "\"relation\"" ws ":" ws string ws "}"
+"""
+
 @dataclass(frozen=True)
 class OwnIntent:
     purpose: str | None
@@ -21,9 +28,12 @@ class OwnIntent:
     valid: bool = True
     request: str | None = None
     hold: str | None = None
+    effect: dict | None = None
 
     def receipt(self, state):
         out={"purpose":self.purpose,"method":self.method,"state":state}
+        if self.effect is not None:
+            out["effect"]=dict(self.effect)
         if self.request is not None:
             out["kim_request"]=self.request
         if state in _REASONS:
@@ -41,8 +51,9 @@ _REASONS={
 }
 
 
-def _decode(raw):
-    if not isinstance(raw,dict) or set(raw)!={"purpose","method"}:
+def _decode(raw, *, embodied=False):
+    shapes=({"purpose","method"},{"purpose","method","effect"}) if embodied else ({"purpose","method"},)
+    if not isinstance(raw,dict) or set(raw) not in shapes:
         return OwnIntent(None,None,False)
     def line(text, limit):
         if text is None:
@@ -54,7 +65,15 @@ def _decode(raw):
             raise ValueError("invalid intent length")
         return text
     try:
-        return OwnIntent(line(raw["purpose"],140),line(raw["method"],220))
+        purpose,method=line(raw["purpose"],140),line(raw["method"],220)
+        effect=raw.get("effect")
+        if effect is not None:
+            if method is not None or not isinstance(effect,dict) or set(effect)!={"part","target","relation"}:
+                raise ValueError("one complete physical effect, no competing method")
+            effect={k:line(v,100) for k,v in effect.items()}
+            if not all(isinstance(v,str) for v in effect.values()):
+                raise ValueError("effect fields must be literal text")
+        return OwnIntent(purpose,method,effect=effect)
     except ValueError:
         return OwnIntent(None,None,False)
 
@@ -67,6 +86,9 @@ def formulate(engine, packet):
         "or use null. A verb alone does not say what you want to happen: make the act and its intended "
         "physical or sensory change clear, without motor commands or a route. "
         "For a specific observed object use its exact observed ID. Do not claim something is known without evidence. "
+        "If your entire method is a simple physical relation to a visible object, you may use effect (part, exact target ID, relation) and method null. "
+        "Choose the relation yourself. The body can measure near_surface for leftHand or rightHand, not touch or grasp. "
+        "Do not substitute that for a different intent or just one part of a compound method. Use effect null otherwise. "
         "If the last attempt did not finish, distinguish the prior physical result from what you sense now. "
         "When interrupted_goal is present, decide afresh whether and why the previous purpose still matters. "
         "An absent current_speaker_ref means you cannot see that person now; never substitute another person. "
@@ -89,9 +111,9 @@ def formulate(engine, packet):
             json.dumps(evidence,ensure_ascii=False,allow_nan=False)+
             "<end_of_turn>\\n<start_of_turn>model\\n")
     try:
-        r=engine.request("/completion",{"prompt":prompt,"grammar":GRAMMAR,
-            "n_predict":155,"temperature":.3,"cache_prompt":True},timeout=30)
-        return _decode(json.loads(r["content"]))
+        r=engine.request("/completion",{"prompt":prompt,"grammar":EMBODIED_GRAMMAR,
+            "n_predict":195,"temperature":.3,"cache_prompt":True},timeout=30)
+        return _decode(json.loads(r["content"]),embodied=True)
     except (ValueError,TypeError,KeyError):
         return OwnIntent(None,None,False)
 
@@ -141,6 +163,19 @@ def bind(intent, visible, body_ready, *, continuation=None):
         return None,intent.hold
     if not intent.valid:
         return None, "invalid_brain_intent"
+    if intent.effect is not None:
+        effect=intent.effect
+        if intent.request is not None or intent.method is not None or intent.purpose is None:
+            return None,"method_not_supported"
+        if effect.get("relation")!="near_surface" or effect.get("part") not in ("leftHand","rightHand"):
+            return None,"method_not_supported"
+        target=effect.get("target")
+        if not target or not any(item.get("id")==target and item.get("visibility")=="visible"
+                                 and item.get("kind")!="person" for item in visible):
+            return None,"target_not_observed"
+        if not body_ready:return None,"body_not_available"
+        return {"intent":"body_effect","object":target,"purpose":intent.purpose,
+                "endpoint_effect":{"part":effect["part"],"relation":effect["relation"]}},"dispatched"
     if intent.method is None:
         return None, "no_method_chosen"
     if intent.purpose is None:

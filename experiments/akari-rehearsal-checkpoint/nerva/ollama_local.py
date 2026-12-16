@@ -31,6 +31,10 @@ def schema_for(grammar):
         return _object(visible=ref,unknown=ref)
     if grammar and 'direct-body-translation-contract' in grammar:
         return _object(translation={"anyOf":[{"type":"null"},TEXT]})
+    if grammar and 'embodied-relation-contract' in grammar:
+        optional_text={"anyOf":[{"type":"null"},TEXT]}
+        expression=_object(part=TEXT,target=TEXT,relation=TEXT)
+        return _object(purpose=optional_text,method=optional_text,effect={"anyOf":[{"type":"null"},expression]})
     if grammar and 'open-intent-contract' in grammar:
         optional_text={"anyOf":[{"type":"null"},TEXT]}
         return _object(purpose=optional_text,method=optional_text)

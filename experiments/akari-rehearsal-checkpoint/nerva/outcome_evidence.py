@@ -66,6 +66,27 @@ def endpoint_effect(command, actual, intervention):
             or actual.get("constraints_ok") is not True):
         return None
     part,direction=goal.get("part"),goal.get("direction")
+    if goal.get("relation")=="near_surface":
+        target=command.get("object")
+        if not target or actual.get("object")!=target or part not in ("leftHand","rightHand"):
+            return None
+        result={"intended":"near_surface","part":part,"target":target}
+        if intervention!="none_reported":
+            return {**result,"state":"blocked","reason":intervention}
+        raw=mapping(actual.get("endpoint_result"))
+        if (raw.get("part"),raw.get("object"),raw.get("relation"))!=(part,target,"near_surface"):
+            return {**result,"state":"unconfirmed","reason":"missing_or_mismatched_result"}
+        state=raw.get("state")
+        if state in ("guarded","target_lost","unavailable"):
+            return {**result,"state":"blocked" if state=="guarded" else "not_achieved","reason":state}
+        before,after=raw.get("gap_before_m"),raw.get("gap_after_m")
+        if (state not in ("near_surface","gap_reduced","no_progress")
+                or measured(before,0.,50.) is None or measured(after,0.,50.) is None
+                or after>before or (state=="near_surface" and after>.006)):
+            return {**result,"state":"unconfirmed","reason":"invalid_geometry"}
+        return {**result,"state":"achieved" if state=="near_surface" else "not_achieved",
+                "gap_before_m":round(before,4),"gap_after_m":round(after,4),
+                "meaning":"fingertip_proxy_distance_only"}
     result={"intended":"shift_body_landmark","part":part,"direction":direction}
     if intervention!="none_reported":
         return {**result,"state":"blocked","reason":intervention}
