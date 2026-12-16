@@ -6,7 +6,7 @@ import unittest
 
 from nerva.open_intent import OwnIntent, _decode, bind
 from nerva.outcome_evidence import endpoint_effect
-from run_akari_independent import run
+from run_akari_independent import observation, run
 from test_akari_independent import BrainDouble
 
 
@@ -54,6 +54,15 @@ class SurfaceEffect(unittest.TestCase):
 
 
 class OpposingSurfaceEffect(unittest.TestCase):
+    def test_current_evidence_is_separate_from_recent_and_rejects_inconsistent_counts(self):
+        stamp={"current_face_count":1,"recent_face_count":2,"opposed_current":False,"opposed_recent":True}
+        items=[{"id":"same","visibility":"visible","surface_observation":stamp},
+               {"id":"gone","visibility":"past","surface_observation":stamp},
+               {"id":"invalid","visibility":"visible","surface_observation":{**stamp,"opposed_current":True}}]
+        result=observation({"visible":items},1)["visible"]
+        self.assertEqual(result,[{"id":"same","visibility":"visible","surface_observation":stamp},
+                                 {"id":"invalid","visibility":"visible"}])
+
     def test_report_never_interprets_near_as_contact_or_holding(self):
         relation="near_opposing_surfaces"
         choice=OwnIntent("Check clearance",None,
@@ -76,9 +85,11 @@ class OpposingSurfaceEffect(unittest.TestCase):
         class InputFixture(BrainDouble):
             calls=[]
             outcome=None
+            sight=None
             def form_purpose(self, packet):
                 if len(self.calls)==1:
                     item=next(x for x in packet["visible"] if x["id"]=="item_a")
+                    type(self).sight=item["surface_observation"]
                     return OwnIntent("Check clearance at the observed item",None,
                         effect={"part":"leftHand","target":item["id"],"relation":"near_opposing_surfaces"})
                 type(self).outcome=packet.get("previous_body",{}).get("intent_effect")
@@ -90,4 +101,6 @@ class OpposingSurfaceEffect(unittest.TestCase):
         self.assertEqual(receipt["target"],"item_a")
         self.assertEqual(receipt["reason"],"opposing_faces_not_available")
         self.assertGreaterEqual(receipt["observed_face_count"],1)
+        self.assertGreaterEqual(InputFixture.sight["current_face_count"],1)
+        self.assertFalse(InputFixture.sight["opposed_current"])
         self.assertEqual(receipt["state"],"not_achieved")

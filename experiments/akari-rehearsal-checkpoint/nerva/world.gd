@@ -411,6 +411,7 @@ const FingerPads=preload("res://nerva/finger_contact_pads.gd")
 const EYE_QUERY_LAYER:=131072
 var eye_surfaces:Dictionary={}
 var eye_recent:Dictionary={}
+var eye_current:Dictionary={}
 var local_finger_pads:Dictionary={}
 const WholeSupport=preload("res://nerva/whole_support.gd")
 var whole:RefCounted
@@ -1043,6 +1044,7 @@ func setup_eye_surfaces()->void:
 		local_finger_pads[side]=pads
 
 func scan_finger_target(key:String)->Array:
+	eye_current.erase(key)
 	if not eye_surfaces.has(key) or not object_is_visible(key,true):
 		eye_recent.erase(key)
 		return []
@@ -1060,6 +1062,7 @@ func scan_finger_target(key:String)->Array:
 	for face in old.keys():
 		if now-int(old[face].observed_ms)>FingerTargets.MAX_EVIDENCE_MS or not old[face].pose.is_equal_approx(collider.global_transform):
 			old.erase(face)
+	var current:Dictionary={}
 	var half:Vector3=mark.mesh.size*.5
 	var gaze:Vector3=avatar.global_basis.z.normalized()
 	for eye in ["leftEye","rightEye"]:
@@ -1075,9 +1078,28 @@ func scan_finger_target(key:String)->Array:
 				var hit:=get_world_3d().direct_space_state.intersect_ray(q)
 				var sample:=FingerTargets.measured_face(hit,collider)
 				if sample.is_empty() or sample.position.distance_to(site)>.001:continue
-				old[axis*2+(1 if side>0. else 0)]=sample
+				var face:=axis*2+(1 if side>0. else 0)
+				current[face]=true
+				old[face]=sample
+	eye_current[key]=current
 	eye_recent[key]=old
 	return old.values()
+
+## Compact visual observation, not a claim of reach, touch or affordance.
+## An object glimpsed from an old position is not a current sighting.
+func describe_visible_faces(key:String)->Dictionary:
+	var all:=scan_finger_target(key)
+	if not eye_current.has(key):return {}
+	var current:Dictionary=eye_current[key]
+	var prior:Dictionary=eye_recent[key]
+	var current_pair:=false
+	var recent_pair:=false
+	for axis in 3:
+		var face:=axis*2
+		current_pair=current_pair or (current.has(face) and current.has(face+1))
+		recent_pair=recent_pair or (prior.has(face) and prior.has(face+1))
+	return {"current_face_count":current.size(),"recent_face_count":all.size(),
+		"opposed_current":current_pair,"opposed_recent":recent_pair}
 
 func opposing_surface_effect(side:String,target:String)->Dictionary:
 	var marker:MeshInstance3D=object_markers.get(target)
@@ -1475,7 +1497,6 @@ func _process(raw_dt:float) -> void:
 			if view_only:
 				object_markers[k].visible=shown if not autonomous_layout or room_people.has(k) else k in room_static_contents
 			if shown:
-				if autonomous_layout and eye_surfaces.has(k):scan_finger_target(str(k))
 				var p0:Vector3=objects[k]
 				var config:Dictionary=features.get(k,{})
 				var form:Variant=config.get("visible_form",null)
@@ -1495,6 +1516,9 @@ func _process(raw_dt:float) -> void:
 					if room_people[k].text_speaker:percepts[-1]["call_binding"]="same_text_sender"
 					var delta:Vector3=p0-avatar.position
 					percepts[-1]["distance"]=Vector2(delta.x,delta.z).length()
+				if autonomous_layout and eye_surfaces.has(k):
+					var faces:=describe_visible_faces(str(k))
+					if not faces.is_empty():percepts[-1]["surface_observation"]=faces
 				var optics:=optical_features(str(k))
 				if not optics.is_empty():
 					percepts[-1]["optics"]=optics
@@ -1524,7 +1548,10 @@ func _process(raw_dt:float) -> void:
 		if open_layout:place=open_room
 		if not encounter_room.is_empty():place=encounter_room
 		var room_visual:=room_prop_visual()
-		if not room_visual.is_empty():percepts.append(room_visual)
+		if not room_visual.is_empty():
+			var faces:=describe_visible_faces(ROOM_PROP)
+			if not faces.is_empty():room_visual["surface_observation"]=faces
+			percepts.append(room_visual)
 		if new_cart_notice():
 			var noticed:=cart_perception()
 			percepts.append(noticed)

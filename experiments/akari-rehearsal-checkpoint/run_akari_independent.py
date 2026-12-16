@@ -55,11 +55,28 @@ PERCEPT_FIELDS = frozenset(('id', 'visibility', 'kind', 'distance', 'brightness'
     'observed_lateral_speed_m_s', 'public_call', 'call_binding', 'optics'))
 RESULT_FIELDS = frozenset(('world_status', 'constraints_ok', 'object'))
 
+def surface_observation(raw):
+    """Validate just what the camera counted, never infer contact or shape."""
+    if not isinstance(raw,dict):
+        return None
+    current,recent=raw.get("current_face_count"),raw.get("recent_face_count")
+    a,b=raw.get("opposed_current"),raw.get("opposed_recent")
+    if (type(current) is not int or type(recent) is not int or not 0<=current<=recent<=6
+            or type(a) is not bool or type(b) is not bool
+            or (a and (current<2 or not b)) or (b and recent<2)):
+        return None
+    return {"current_face_count":current,"recent_face_count":recent,
+            "opposed_current":a,"opposed_recent":b}
+
+
 def observation(raw, step):
     place=raw.get('place')
     seen={'step': step, 'place': place[:100] if isinstance(place,str) and place else 'akari-room', 'cue': None,
             'visible': [{k: v for k, v in o.items() if k in PERCEPT_FIELDS}
                         for o in raw['visible'] if o.get('visibility') == 'visible']}
+    for clean_view,original in zip(seen['visible'],(o for o in raw['visible'] if o.get('visibility')=='visible')):
+        sight=surface_observation(original.get('surface_observation'))
+        if sight is not None:clean_view['surface_observation']=sight
     daily=raw.get('room_mobility')
     if isinstance(daily,dict) and type(daily.get('heading')) in (int,float) and math.isfinite(daily['heading']):
         seen['room_heading']=round(math.degrees(daily['heading']))
@@ -332,7 +349,7 @@ async def decide(ghost, brain, seen, previous, uid, *, body_request=None):
     context = {'kind': 'autonomous_observation', 'path': observed_route(seen),
                'autonomous_observation': {
                    'place': seen['place'],
-                   'visible': [{k:o[k] for k in ('id','kind','distance','visible_form','meaning_unknown','route_observed','detail','bearing_rad','relative_m','public_call','brightness','observed_approach_m_s','observed_lateral_speed_m_s','optics') if k in o}
+                   'visible': [{k:o[k] for k in ('id','kind','distance','visible_form','meaning_unknown','route_observed','detail','bearing_rad','relative_m','public_call','brightness','observed_approach_m_s','observed_lateral_speed_m_s','optics','surface_observation') if k in o}
                                for o in seen['visible']][:12],
                    'people_observation':ghost.scene_tracks.update(seen),
                    'heart': {k:round(getattr(ghost.runtime,k), 3)
