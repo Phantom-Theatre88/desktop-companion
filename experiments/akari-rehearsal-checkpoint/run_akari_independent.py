@@ -141,6 +141,10 @@ class IndependentGhost(EmbodiedGhost):
             db.execute("""CREATE TABLE IF NOT EXISTS independent_outcome(
                        slot INTEGER PRIMARY KEY CHECK(slot=1), payload TEXT NOT NULL)""")
         with db:
+            db.execute("""CREATE TABLE IF NOT EXISTS independent_body_experience(
+                       room TEXT NOT NULL, target TEXT NOT NULL, intended TEXT NOT NULL,
+                       at_ms INTEGER NOT NULL, payload TEXT NOT NULL,
+                       PRIMARY KEY(room,target,intended))""")
             db.execute("""CREATE TABLE IF NOT EXISTS independent_change(
                        id TEXT PRIMARY KEY, at_ms INTEGER NOT NULL, room TEXT NOT NULL, evidence TEXT NOT NULL)""")
         row=db.execute("SELECT payload FROM independent_outcome WHERE slot=1").fetchone()
@@ -256,6 +260,18 @@ class IndependentGhost(EmbodiedGhost):
             self.focus=None
         return {**decision,'choice_source':'brain_ghost','intent_handoff':intent.receipt(state)}
 
+    def measured_body_history(self, seen):
+        """Past physical results, only for something observed again now."""
+        targets={o["id"] for o in seen["visible"] if o.get("visibility")=="visible"}
+        out=[]
+        for (target,raw) in self.memory.db.execute(
+                "SELECT target,payload FROM independent_body_experience WHERE room=? "
+                "ORDER BY at_ms DESC,rowid DESC LIMIT 24",(seen["place"],)):
+            if target not in targets:continue
+            out.append(json.loads(raw))
+            if len(out)>=2:break
+        return out
+
     def room_history(self, seen):
         """Match experienced changes to current observations without relabeling them."""
         visible={o["id"] for o in seen["visible"]}
@@ -360,6 +376,7 @@ async def decide(ghost, brain, seen, previous, uid, *, body_request=None):
                    'heart': {k:round(getattr(ghost.runtime,k), 3)
                              for k in ('mood','curiosity','attention','sleepiness','comfort')},
                    'previous_body': previous,
+                   'measured_body_history':ghost.measured_body_history(seen),
                    'recalled_observations':ghost.experience.relevant(seen),
                    'prior_room_changes':ghost.room_history(seen),
                    'previous_route_observed_clear_now':route_reobserved(previous or {},seen),
@@ -621,6 +638,20 @@ def accept(ghost, body, command):
     with ghost.memory.db as db:
         db.execute("INSERT OR REPLACE INTO independent_outcome VALUES (1,?)",
                    (json.dumps(summary,ensure_ascii=False),))
+        handoff=summary.get("intent_handoff") or {}
+        if (effect and effect.get("eyes") and effect.get("state") in {"achieved","not_achieved"}
+                and receipt["intervention"]=="none_reported"
+                and summary["choice_source"]=="brain_ghost" and "kim_request" not in handoff
+                and summary.get("place") and effect.get("target")):
+            # Only measured effects are experiences. Idle transport, identity,
+            # intent text, and unsupported commands must not overwrite one.
+            measured={**effect,"origin":"past_own_body_measurement"}
+            db.execute("INSERT INTO independent_body_experience VALUES (?,?,?,?,?) "
+                       "ON CONFLICT(room,target,intended) DO UPDATE SET at_ms=excluded.at_ms,payload=excluded.payload",
+                       (summary["place"],effect["target"],effect["intended"],at,
+                        json.dumps(measured,ensure_ascii=False,allow_nan=False)))
+            db.execute("DELETE FROM independent_body_experience WHERE rowid IN "
+                       "(SELECT rowid FROM independent_body_experience ORDER BY at_ms DESC,rowid DESC LIMIT -1 OFFSET 96)")
         if (receipt['intervention']!='none_reported'
                 or receipt['world']['event'] in {'route_interrupted','premise_changed'}
                 or receipt['motion_revision'] is not None

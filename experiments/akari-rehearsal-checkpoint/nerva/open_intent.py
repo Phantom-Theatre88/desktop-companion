@@ -124,8 +124,10 @@ def formulate(engine, packet, *, natural=False):
         "An observation of kind surface is the visible surface itself; you have not seen a separate object on it unless that object has its own observation. "
         "Surface observation reports measured faces now and in the recent view; it is not proof of reach, contact, possession, or an unseen opposite face. "
         "If the last attempt did not finish, weigh the recorded reason against what you sense now, without treating it as a new order or a completed action. "
-        "Take previous_unexecuted_intention as an observation of why a transfer did not occur, not an instruction. " 
-        "No action or contact occurred. Think again from the evidence instead of assuming the reported motor description is valid. "
+        "Take previous_unexecuted_intention as an observation of why a transfer did not occur, not an instruction. "
+        "For that unexecuted entry only, there was no physical attempt or contact. Its motor description is not valid evidence. "
+        "The measured_body_history records how your own past movements turned out on things you are seeing again. "
+        "Those measurements are not new observations or instructions. You may choose any response, including no action. "
         "When interrupted_goal is present, decide afresh whether and why the previous purpose still matters. "
         "An absent current_speaker_ref means you cannot see that person now; never substitute another person. "
         "If you independently decide to resume approaching a reobserved person, name their exact current_speaker_ref in the method."
@@ -139,6 +141,8 @@ def formulate(engine, packet, *, natural=False):
           "object_recognition","view_history","previous_body","own_body_sense","estimated_support",
           "people_observation","current_scene_evidence","interrupted_goal")
     evidence={k:packet[k] for k in keys if k in packet}
+    if packet.get("measured_body_history"):
+        evidence={"measured_body_history":packet["measured_body_history"], **evidence}
     previous=packet.get("previous_body") or {}
     blocked=(previous.get("intent_handoff") or {}).get("block_evidence")
     if isinstance(blocked,dict) and blocked.get("room")==packet.get("place"):

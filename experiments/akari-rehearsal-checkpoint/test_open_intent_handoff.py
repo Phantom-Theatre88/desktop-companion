@@ -188,15 +188,33 @@ class HandoffTest(unittest.IsolatedAsyncioTestCase):
         class Aim(BrainDouble):
             calls=[]
             outcome=None
+            seen_history=None
             def form_purpose(self,packet):
                 previous=packet.get("previous_body")
-                if previous is None:
+                if len(self.calls)<=1 and previous is None:
                     target=next(x["id"] for x in packet["visible"] if x["id"]=="surface-3")
                     return OwnIntent("See the observed surface.","I will move my eyes to "+target)
-                type(self).outcome=previous.get("intent_effect")
+                if previous.get("intent_effect"):
+                    type(self).outcome=previous["intent_effect"]
+                type(self).seen_history=packet["measured_body_history"]
                 return OwnIntent("Consider the result","Wait")
         with tempfile.TemporaryDirectory() as d:
-            self.assertEqual(await run(Path(d),os.environ["AKARI_TEST_GODOT"],True,2,Aim,original_room=True),2)
+            root=Path(d)
+            self.assertEqual(await run(root,os.environ["AKARI_TEST_GODOT"],True,3,Aim,original_room=True),3)
+            self.assertEqual(Aim.seen_history[0]["origin"],"past_own_body_measurement")
+            ghost=IndependentGhost(root/"ghost.sqlite3")
+            try:
+                target=Aim.outcome["target"]
+                seen={"place":"akari-bedroom-v01","visible":[{"id":target,"visibility":"visible"}]}
+                self.assertEqual(ghost.measured_body_history(seen),Aim.seen_history)
+                self.assertEqual(ghost.measured_body_history({**seen,"place":"other-room"}),[])
+                self.assertEqual(ghost.measured_body_history({**seen,"visible":[]}),[])
+                self.assertEqual(ghost.last_body["verb"],"wait")
+                brain=Brain("Wait")
+                formulate(brain,{"place":seen["place"],"measured_body_history":ghost.measured_body_history(seen)})
+                self.assertIn("ocular_range",brain.calls[0]["prompt"])
+            finally:
+                ghost.memory.close()
         effect=Aim.outcome
         print("OCULAR_RETURN",effect,flush=True)
         self.assertEqual(effect["target"],"surface-3")
