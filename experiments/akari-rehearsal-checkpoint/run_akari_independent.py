@@ -31,6 +31,7 @@ from self_direction import propose, validate, UNAVAILABLE
 from independent_experience import ExperienceIndex
 from view_memory import ViewMemory
 from body_learning import BodyLearning, numbers
+from nerva.whole_body import WholeBody, AXES
 from object_words import ObjectWords, lesson_input
 from outcome_evidence import evidence as outcome_evidence, for_ghost
 from object_attunement import ObjectAttunement
@@ -64,6 +65,18 @@ def observation(raw, step):
             ('pelvis_local_m',3.)) if numbers(measured.get(key),3,limit)}
         if len(sensed)==3:
             seen['own_body_sense']={**sensed,'motor_available':measured['motor_available']}
+    support=raw.get('whole_support')
+    if ('room_heading' in seen and isinstance(support,dict) and support.get('available_axes')==AXES
+            and isinstance(support.get('floor_proxy'),dict)):
+        floor={}
+        for side in ('left','right'):
+            side_read=support['floor_proxy'].get(side)
+            if (isinstance(side_read,dict) and type(side_read.get('near_support')) is bool and
+                    type(side_read.get('gap_m')) in (int,float) and abs(side_read['gap_m'])<.45):
+                floor[side]={k:side_read[k] for k in ('gap_m','near_support')}
+        margin=support.get('hip_support_margin_m')
+        if floor and (margin is None or type(margin) in (float,int) and math.isfinite(margin) and abs(margin)<1.):
+            seen['whole_support']={'floor_proxy':floor,'hip_support_margin_m':margin,'force_or_pressure':None}
     body=raw.get('free_body')
     if isinstance(body,dict) and type(body.get('heading')) in (int,float) and math.isfinite(body['heading']):
         seen['free_body']={'heading':body['heading']}
@@ -90,6 +103,7 @@ class IndependentGhost(EmbodiedGhost):
         self.views=ViewMemory(self.memory.db)
         self.object_words=ObjectWords(self.memory.db)
         self.proprioception=BodyLearning(self.memory.db)
+        self.whole=WholeBody(self.memory.db)
         self.learn_body=True
         self.object_attunement=ObjectAttunement(self.memory.db)
         self.last_scene=None
@@ -266,6 +280,8 @@ async def decide(ghost, brain, seen, previous, uid):
         packet['embodied_experience_count']=ghost.proprioception.samples()
         packet['own_body_sense']=seen.get('own_body_sense')
         packet['body_sense_limits']={'floor_contact':None,'load_or_pressure':None}
+        packet['estimated_support']=seen.get('whole_support')
+        packet['whole_body_experience_count']=ghost.whole.count()
     engine=brain.form_purpose if hasattr(brain,'form_purpose') else lambda packet:propose(brain,packet)
     ghost.proposal=await asyncio.to_thread(engine,packet)
     try:
@@ -385,6 +401,11 @@ def accept(ghost, body, command):
     summary={k:v for k,v in feedback.items() if k in RESULT_FIELDS}
     summary['evidence']=receipt
     if command.get('intent')=='sense_body':
+        if command.get('whole_trial') is not None:
+            seen_body=ghost.whole.observe(command['id'],command['whole_trial'],feedback.get('whole_sample'),
+                                         ghost.learn_body and receipt['intervention']=='none_reported')
+            if seen_body is not None:
+                summary['whole_body_experience']={**seen_body,'internal_goal_m':command.get('learning_effect_goal')}
         inputs=command.get('motor_sample')
         received=feedback.get('body_sample')
         actual=ghost.proprioception.observed(received,inputs)
@@ -579,10 +600,15 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                         command = await decide(ghost, brain, seen, previous, f'{token}-{step}')
                         await take_critique()
                         if not rehearsal and command['intent']=='sense_body' and motor_mode!='off':
-                            keys,aim=ghost.proprioception.plan() if ghost.learn_body else (ghost.proprioception.explore(),None)
-                            command={**command,'motor_sample':keys}
-                            # The internal measured-effect goal is not a Character instruction.
-                            if aim is not None:command['learning_effect_goal']=aim
+                            if seen.get('whole_support'):
+                                values,goal=ghost.whole.plan() if ghost.learn_body else (ghost.whole.explore(),None)
+                                command={**command,'whole_trial':values}
+                                if goal is not None:command['learning_effect_goal']=goal
+                            else:
+                                # If support is absent, do not substitute a guided walk.
+                                keys,aim=ghost.proprioception.plan() if ghost.learn_body else (ghost.proprioception.explore(),None)
+                                command={**command,'motor_sample':keys}
+                                if aim is not None:command['learning_effect_goal']=aim
                         free_plan=free_practice.choose(seen,command) if free_practice else None
                         if free_plan:
                             command={**command,'free_stride':{k:free_plan[k] for k in ('turn','length')}}

@@ -73,7 +73,11 @@ class BodyLearningTest(unittest.IsolatedAsyncioTestCase):
             original=BodyLearning.__init__
             def seeded(learner,db):
                 original(learner,db,rng)
-            with patch("run_akari_independent.accept",collect), patch.object(BodyLearning,"__init__",seeded):
+            def no_support(raw,step):
+                seen=observation(raw,step)
+                seen.pop("whole_support",None)
+                return seen
+            with patch("run_akari_independent.accept",collect), patch.object(BodyLearning,"__init__",seeded), patch("run_akari_independent.observation",no_support):
                 self.assertEqual(await run(folder,os.environ["AKARI_TEST_GODOT"],True,12,Trial),12)
                 before=len(collected)
                 self.assertEqual(await run(folder,os.environ["AKARI_TEST_GODOT"],True,4,Trial,motor_mode='frozen'),4)
