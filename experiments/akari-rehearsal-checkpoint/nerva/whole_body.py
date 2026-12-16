@@ -74,6 +74,12 @@ class WholeBody:
                 or math.hypot(*command)<.014):
             return None
         predicted=self.prediction(command)
+        pelvis=physical.get('root_delta_m')
+        drift=physical.get('support_pivot_drift_m')
+        pivots=physical.get('support_pivot_count')
+        if not (numbers(pelvis,3,.06) and type(drift) in (float,int) and 0<=drift<=.034
+                and type(pivots) is int and 1<=pivots<=2 and physical.get('persisted_position') is False):
+            return None
         saved=False
         if train:
             with self.db:
@@ -81,6 +87,8 @@ class WholeBody:
                     (token,json.dumps(command),json.dumps(actual))).rowcount==1
                 self.db.execute("""DELETE FROM whole_body_effects WHERE rowid IN
                     (SELECT rowid FROM whole_body_effects ORDER BY rowid DESC LIMIT -1 OFFSET 160)""")
-        return {'intervened':False,'saved':saved,'inputs':command,'observed_m':actual,
+        anchor=dict(root_delta_m=pelvis,support_pivot_drift_m=drift,support_pivot_count=pivots,
+                    persisted_position=False)
+        return {'intervened':False,'saved':saved,'inputs':command,'observed_m':actual,'support_geometry':anchor,
                 'prediction_m':predicted,'learned_samples':self.count()}
 

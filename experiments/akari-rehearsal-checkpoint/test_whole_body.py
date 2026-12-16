@@ -51,6 +51,13 @@ class WholeBodyTest(unittest.IsolatedAsyncioTestCase):
             self.assertGreaterEqual(len(valid),14)
             self.assertGreaterEqual(len(directed),1)
             self.assertGreaterEqual(len(held),4)
+            shifts=[math.hypot(*x["support_geometry"]["root_delta_m"]) for x in valid
+                    if x.get("support_geometry")]
+            drifts=[x["support_geometry"]["support_pivot_drift_m"] for x in valid if x.get("support_geometry")]
+            print("ANCHOR_MEASURED",len(shifts),max(shifts,default=0.),max(drifts,default=0.),flush=True)
+            self.assertGreater(max(shifts,default=0.),.007)
+            self.assertLessEqual(max(drifts,default=0.),.034)
+            self.assertTrue(all(x["support_geometry"]["persisted_position"] is False for x in valid))
             self.assertTrue(any(v>.002 for v in moved[3:6]))
             self.assertTrue(any(v>.002 for v in moved[6:9]))
             self.assertTrue(any(v>.002 for v in moved[9:12]))

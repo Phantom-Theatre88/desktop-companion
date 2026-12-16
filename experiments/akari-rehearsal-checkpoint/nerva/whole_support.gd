@@ -13,6 +13,9 @@ const SITES:=["hips","leftHand","rightHand","leftToes","rightToes"]
 var actor:Node3D
 var calibrated:Dictionary={}
 var surface_ready:=false
+var temporary_offset:=Vector3.ZERO
+const MAX_TRANSLATION:=.058
+const MAX_ANCHOR_DRIFT:=.034
 
 func _init(stage:Node3D)->void:
 	actor=stage
@@ -73,7 +76,35 @@ func sample_contact()->Dictionary:
 	return {"floor_proxy":contact,"hip_support_margin_m":margin,"force_or_pressure":null,
 		"available_axes":JOINTS.size()}
 
+func finish_probe()->void:
+	if temporary_offset.length_squared()>0.:
+		actor.avatar.global_position-=temporary_offset
+		temporary_offset=Vector3.ZERO
+
+func resolve_position(anchors:Dictionary)->Dictionary:
+	# Position-based no-slip constraint at currently supporting toe probes.
+	# With bilateral support, solve the shared translation instead of choosing
+	# a walking direction. A toe that naturally lifts leaves the constraint.
+	var candidates:Dictionary={}
+	for side in anchors:
+		var held:Vector3=anchors[side]
+		var requested:Vector3=point(str(side)+"Toes")
+		if requested.y-held.y<.017:
+			candidates[side]=held-requested
+	if candidates.is_empty():return {"supported":false}
+	var proposed:=Vector3.ZERO
+	for v in candidates.values():proposed+=v
+	proposed/=float(candidates.size())
+	var correction:=proposed.limit_length(MAX_TRANSLATION)
+	var max_error:=0.
+	for side in candidates:
+		var residual:Vector3=candidates[side]-correction
+		max_error=maxf(max_error,residual.length())
+	return {"supported":max_error<=MAX_ANCHOR_DRIFT,"offset":correction,
+		"anchor_drift_m":max_error,"anchor_count":candidates.size()}
+
 func explore(values:Variant,intensity:float)->Dictionary:
+	finish_probe()
 	if not (values is Array) or values.size()!=JOINTS.size() or not surface_ready:return {}
 	var base:Dictionary={}
 	var before:Array[Vector3]=[]
@@ -90,17 +121,32 @@ func explore(values:Variant,intensity:float)->Dictionary:
 		if not base.has(b):base[b]=old
 		actor.rig.set_bone_pose_rotation(b,old*Quaternion(channel[1],float(values[i])*intensity))
 	actor.apply_constraints()
+	var solve:=resolve_position(support_anchors_from_snapshot(support0,before))
+	var correction:Vector3=solve.get("offset",Vector3.ZERO)
+	if solve.get("supported",false):
+		actor.avatar.global_position+=correction
+		temporary_offset=correction
 	var support1:=sample_contact()
-	var blocked:bool=support1.is_empty() or support1.get("hip_support_margin_m")==null or float(support1["hip_support_margin_m"])<-.018
+	var blocked:bool=not solve.get("supported",false) or support1.is_empty() or support1.get("hip_support_margin_m")==null or float(support1["hip_support_margin_m"])<-.018
 	for floor in support1.get("floor_proxy",{}).values():
 		if float(floor["gap_m"])<-.025:blocked=true
 	var displacement:Array=[]
 	if blocked:
+		finish_probe()
 		for b in base:actor.rig.set_bone_pose_rotation(b,base[b])
 		actor.apply_constraints()
 		return {"intervened":true,"support":support1,"input_count":JOINTS.size()}
 	for i in SITES.size():
 		var v:Vector3=point(SITES[i])-before[i]
 		displacement.append_array([v.x,v.y,v.z])
-	return {"intervened":false,"displacement_m":displacement,"support":support1,"input_count":JOINTS.size()}
+	return {"intervened":false,"displacement_m":displacement,"support":support1,"input_count":JOINTS.size(),
+		"root_delta_m":[correction.x,correction.y,correction.z],"support_pivot_count":solve.anchor_count,
+		"support_pivot_drift_m":solve.anchor_drift_m,"persisted_position":false}
+
+func support_anchors_from_snapshot(state:Dictionary,before:Array[Vector3])->Dictionary:
+	var anchors:Dictionary={}
+	var contacts:Dictionary=state.get("floor_proxy",{})
+	if contacts.get("left",{}).get("near_support",false):anchors.left=before[3]
+	if contacts.get("right",{}).get("near_support",false):anchors.right=before[4]
+	return anchors
 

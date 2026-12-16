@@ -1384,6 +1384,7 @@ func _process(raw_dt:float) -> void:
 		var command:Variant=read("intent")
 		if command is Dictionary and int(command.step)==step:
 			received=command
+			if whole!=null:whole.finish_probe()
 			daily_motion_seq=0
 			daily_motion_key=""
 			daily_motion_observed_at=0.
@@ -1803,6 +1804,8 @@ func _process(raw_dt:float) -> void:
 		elif driving_forward and approach.moving:transfer_key="gait:"+str(received.id)+":"+str(available)
 		apply_pose_transition(dt,transfer_key)
 		var exploring:bool=autonomous_layout and motor_on and body_on and received.intent=="sense_body"
+		if whole!=null and (not exploring or not received.has("whole_trial")):
+			whole.finish_probe()
 		if exploring and received.has("whole_trial") and whole!=null and timer>.12:
 			var measurement:Dictionary=whole.explore(received.whole_trial,smoothstep(.12,.67,timer))
 			if timer>=.69 and not measurement.is_empty():
@@ -1991,6 +1994,7 @@ func _process(raw_dt:float) -> void:
 			if autonomous_layout and status=="observed" and str(received.intent)=="inspect" and objects.has(target):
 				var relative:Vector3=objects[target]-avatar.position
 				inspection_view={"relative_m":[relative.x,relative.y,relative.z]}
+			if whole!=null:whole.finish_probe()
 			write("finish",{"daily_motion":{"observations":daily_motion_seq,
 				"revision":daily_motion_revision,"guard":daily_motion_guard,
 				"room_prop":{"observed":room_prop_observed,"block_s":room_prop_blocked_at,
