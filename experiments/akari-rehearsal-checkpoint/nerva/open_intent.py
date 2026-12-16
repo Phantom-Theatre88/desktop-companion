@@ -68,8 +68,8 @@ def _decode(raw, *, embodied=False):
         purpose,method=line(raw["purpose"],140),line(raw["method"],220)
         effect=raw.get("effect")
         if effect is not None:
-            if method is not None or not isinstance(effect,dict) or set(effect)!={"part","target","relation"}:
-                raise ValueError("one complete physical effect, no competing method")
+            if not isinstance(effect,dict) or set(effect)!={"part","target","relation"}:
+                raise ValueError("invalid physical effect fields")
             effect={k:line(v,100) for k,v in effect.items()}
             if not all(isinstance(v,str) for v in effect.values()):
                 raise ValueError("effect fields must be literal text")
