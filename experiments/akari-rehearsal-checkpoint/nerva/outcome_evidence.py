@@ -32,6 +32,33 @@ def gaze_readback(command, actual, intervention):
             "aligned":error<.18 and actual["world_status"]=="observed"}
 
 
+def joint_sense_readback(command, actual, intervention):
+    """One terminal receipt for an issued sensory request. No claimed motion without a measured delta."""
+    part=command.get("body_sense_part")
+    if command.get("intent")!="sense_body" or not part:
+        return None
+    if (actual.get("id")!=command.get("id") or actual.get("step")!=command.get("step")
+            or actual.get("constraints_ok") is not True):
+        return None
+    raw=mapping(actual.get("joint_sense_result"))
+    if intervention!="none_reported":
+        return {"part":part,"state":"guarded"}
+    if raw.get("part")!=part:
+        return {"part":part,"state":"unverified"}
+    state=raw.get("state")
+    if state in {"unavailable","guarded"}:
+        return {"part":part,"state":state}
+    q=raw.get("rotation_delta")
+    if (state!="measured" or not isinstance(q,list) or len(q)!=4
+            or any(type(x) not in (float,int) or not isfinite(x) or abs(x)>1.0001 for x in q)):
+        return {"part":part,"state":"unverified"}
+    norm=sum(x*x for x in q)
+    magnitude=sum(x*x for x in q[:3])
+    if not .999<=norm<=1.001 or not .000001<=magnitude<=.0016:
+        return {"part":part,"state":"unverified"}
+    return {"part":part,"state":"measured","rotation_delta":[round(x,7) for x in q]}
+
+
 def evidence(command, actual):
     status = actual.get("world_status")
     reflex = mapping(actual.get("reflex"))

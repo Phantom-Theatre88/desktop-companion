@@ -407,6 +407,7 @@ var body_sample:Dictionary={}
 const WholeSupport=preload("res://nerva/whole_support.gd")
 var whole:RefCounted
 var whole_sample:Dictionary={}
+var joint_sense_result:Dictionary={}
 var last_visible_view:Array=[]
 var trial_count:=5
 var world_layout:=""
@@ -1467,6 +1468,7 @@ func _process(raw_dt:float) -> void:
 			social_peak=0.
 			body_sample={}
 			whole_sample={}
+			joint_sense_result={}
 			begin_character_talk(received.get("character_talk",{}))
 			captured=0
 			timer=0.
@@ -1816,6 +1818,14 @@ func _process(raw_dt:float) -> void:
 			var measurement:Dictionary=whole.explore(received.whole_trial,smoothstep(.12,.67,timer))
 			if timer>=.69 and not measurement.is_empty():
 				whole_sample=measurement
+		if str(received.intent)=="sense_body" and received.get("body_sense_part") is String and timer>.12:
+			var part:String=received.body_sense_part
+			var readback:Dictionary={"state":"unavailable"}
+			if exploring and whole!=null and received.get("body_sense_enabled")==true:
+				readback=whole.sense_joint(part,smoothstep(.12,.65,timer))
+			if timer>=.68:
+				joint_sense_result=readback
+				joint_sense_result["part"]=part
 		var joint_sample:Variant=received.get("motor_sample")
 		if exploring and joint_sample is Array and joint_sample.size()==2 and indices.has("leftLowerArm") and indices.has("leftHand"):
 			var a:float=float(joint_sample[0])
@@ -2020,6 +2030,7 @@ func _process(raw_dt:float) -> void:
 					"settled_s":room_prop_settled_at,"contact":room_prop_contact_observed}
 					if room_prop_blocked_at>=0. else {}},
 				"free_motion":free_readback,"body_feedback":body_feedback_rows.duplicate(true),"scope_outcome":scope_outcome,"unfamiliar_outcome":unfamiliar_outcome,"partner_outcome":partner_outcome,"revision_readback":seen_revision,"motor":physical,"locomotion":locomotion,"reflex":reflex.duplicate(true),"cart_gaze":gaze,"step":step,"id":received.id,"object":target,"world_status":status,
+				"joint_sense_result":joint_sense_result if motor_on and body_on else {},
 				"viewpoint":viewpoint, "whole_sample":whole_sample if motor_on and body_on else {}, "body_sample":body_sample if motor_on and body_on else {},"inspection_view":inspection_view,"inspected_optics":optical_features(target) if status=="observed" and str(received.intent)=="inspect" else {},
 				"inspected_detail":("marks_in_range" if approach.detail_at(objects[DETAIL_ITEM]) else "marks_out_of_range") if autonomous_layout and target==DETAIL_ITEM and status=="observed" and str(received.intent)=="inspect" else null,
 				"observed_indicator":("lit" if free_lit else "dark") if os_free and target==DETAIL_ITEM and status=="observed" and str(received.intent)=="inspect" else null,

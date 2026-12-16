@@ -89,11 +89,15 @@ def bind(intent, visible, body_ready):
     m=intent.method.rstrip(".。")
     m=re.sub(r"^(?:I will |I would |To )","",m,flags=re.IGNORECASE)
     target=""
+    body_part=None
     if re.fullmatch(r"(?:move|explore|act|investigate|observe|look|動く|探索する|観察する)",m,re.IGNORECASE):
         return None,"effect_unspecified"
     if re.fullmatch(r"(?:wait|pause|remain still|stay still|stay where I am)",m,re.IGNORECASE):
         action="wait"
     elif re.fullmatch(r"(?:attend to my own body|sense my body|feel how my body responds)",m,re.IGNORECASE):
+        action="sense_body"
+    elif match := re.fullmatch(r"(?i:sense movement in|feel movement in|sense) (?:my )?([a-zA-Z]{2,40})",m):
+        body_part=match[1]
         action="sense_body"
     elif re.fullmatch(r"(?:change (?:my )?viewpoint|look from a different position|move to get a different view)",m,re.IGNORECASE):
         action="change_view"
@@ -106,4 +110,6 @@ def bind(intent, visible, body_ready):
         return None,"method_not_supported"
     if action in {"sense_body","change_view"} and not body_ready:
         return None,"body_not_available"
-    return {"intent":action,"object":target,"purpose":intent.purpose},"dispatched"
+    decision={"intent":action,"object":target,"purpose":intent.purpose}
+    if body_part is not None:decision["body_sense_part"]=body_part
+    return decision,"dispatched"

@@ -34,7 +34,7 @@ from view_memory import ViewMemory
 from body_learning import BodyLearning, numbers
 from nerva.whole_body import WholeBody, AXES, stance_state
 from object_words import ObjectWords, lesson_input
-from outcome_evidence import evidence as outcome_evidence, for_ghost, gaze_readback
+from outcome_evidence import evidence as outcome_evidence, for_ghost, gaze_readback, joint_sense_readback
 from object_attunement import ObjectAttunement
 from motor_practice import MotorPractice
 from free_practice import FreePractice, FreeCadence
@@ -456,6 +456,9 @@ def accept(ghost, body, command):
     measured_gaze=gaze_readback(command,body,receipt['intervention'])
     if measured_gaze is not None:
         summary['head_orientation']=measured_gaze
+    joint_readback=joint_sense_readback(command,body,receipt['intervention'])
+    if joint_readback is not None:
+        summary['joint_sense']=joint_readback
     if command.get('intent') in {'sense_body','change_view'}:
         if command.get('whole_trial') is not None:
             seen_body=ghost.whole.observe(command['id'],command['whole_trial'],feedback.get('whole_sample'),
@@ -666,7 +669,9 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                         await take_critique()
                         command = await decide(ghost, brain, seen, previous, f'{token}-{step}')
                         await take_critique()
-                        if not rehearsal and command['intent'] in {'sense_body','change_view'} and motor_mode!='off':
+                        if command.get('body_sense_part'):
+                            command={**command,'body_sense_enabled':not rehearsal and motor_mode!='off'}
+                        if not rehearsal and command['intent'] in {'sense_body','change_view'} and motor_mode!='off' and not command.get('body_sense_part'):
                             if seen.get('whole_support'):
                                 values,goal=ghost.whole.plan(seen["whole_support"].get("stance_state"), seeking_view=command["intent"]=="change_view") if ghost.learn_body else (ghost.whole.explore(),None)
                                 command={**command,'whole_trial':values}

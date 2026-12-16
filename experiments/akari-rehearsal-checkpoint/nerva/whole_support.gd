@@ -159,6 +159,20 @@ func joint_inventory()->Dictionary:
 		result[part]=[(pivot.inverse()*(actor.avatar.global_basis*reference)).normalized()]
 	return result
 
+## NERVA owns the small calibration input. Ghost only specifies where to feel.
+func sense_joint(part:String,intensity:float)->Dictionary:
+	if not is_finite(intensity) or intensity<0. or intensity>1.:return {"state":"unavailable"}
+	var inventory:=joint_inventory()
+	if not inventory.has(part):return {"state":"unavailable"}
+	var values:Array=[]
+	values.resize(inventory[part].size())
+	values.fill(0.)
+	values[0]=.04*intensity
+	var result:=jog({part:values})
+	if result.is_empty():return {"state":"unavailable"}
+	if result.get("intervened",true):return {"state":"guarded"}
+	return {"state":"measured","rotation_delta":result.joint_rotation_delta.get(part,[])}
+
 func jog(offsets:Dictionary)->Dictionary:
 	finish_probe()
 	if offsets.is_empty() or not surface_ready:return {}
