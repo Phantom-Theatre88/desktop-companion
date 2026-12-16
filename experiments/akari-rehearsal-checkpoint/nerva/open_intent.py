@@ -67,11 +67,24 @@ def formulate(engine, packet):
         "or use null. A verb alone does not say what you want to happen: make the act and its intended "
         "physical or sensory change clear, without motor commands or a route. "
         "For a specific observed object use its exact observed ID. Do not claim something is known without evidence. "
-        "If the last attempt was not executed, consider that body's reply when deciding again."
+        "If the last attempt did not finish, distinguish the prior physical result from what you sense now. "
+        "When interrupted_goal is present, decide afresh whether and why the previous purpose still matters. "
+        "An absent current_speaker_ref means you cannot see that person now; never substitute another person. "
+        "If you independently decide to resume approaching a reobserved person, name their exact current_speaker_ref in the method."
     )
     keys=("place","visible","heart","recalled_observations","prior_room_changes",
-          "object_recognition","view_history","previous_body","own_body_sense","estimated_support")
+          "object_recognition","view_history","previous_body","own_body_sense","estimated_support",
+          "people_observation","current_scene_evidence","interrupted_goal")
     evidence={k:packet[k] for k in keys if k in packet}
+    if packet.get("interrupted_goal"):
+        # A former request or method is not a new instruction. Retain only
+        # the bodily outcome here; the former purpose is separate context.
+        previous=packet.get("previous_body") or {}
+        evidence["previous_body"]={k:previous[k] for k in ("world_status","intent_effect") if k in previous}
+        instruction+=(
+            " There is no new order. The previous attempt is over. Describe what you yourself want given the new scene. "
+            "Do not quote a prior instruction or speak on behalf of the person who called."
+        )
     prompt=("<start_of_turn>user\\n"+instruction+"\\n"+
             json.dumps(evidence,ensure_ascii=False,allow_nan=False)+
             "<end_of_turn>\\n<start_of_turn>model\\n")
@@ -117,7 +130,7 @@ def formulate_body_request(engine, packet, request):
         return OwnIntent(intent.purpose,intent.method,intent.valid,request,"request_condition_unverified")
     return OwnIntent(intent.purpose,intent.method,intent.valid,request)
 
-def bind(intent, visible, body_ready):
+def bind(intent, visible, body_ready, *, continuation=None):
     """Only encode equivalent full phrases. Compound/unknown methods stay unbound.
 
     These are existing device operations, not a list of choices for the Brain.
@@ -166,6 +179,15 @@ def bind(intent, visible, body_ready):
         if len(callers)!=1:
             return None,"speaker_not_located"
         target=callers[0]["id"]
+        action="reach_speaker"
+    elif (continuation and intent.request is None
+          and (match := re.fullmatch(r"(?i:approach|go toward|move closer to) ([A-Za-z0-9_-]{1,100})",m))):
+        target=match[1]
+        if (target!=continuation.get("current_speaker_ref") or target!=continuation.get("target_previous")
+                or not any(o.get("id")==target and o.get("visibility")=="visible"
+                           and o.get("kind")=="person" and o.get("call_binding")=="same_text_sender"
+                           for o in visible)):
+            return None,"speaker_not_located"
         action="reach_speaker"
     elif intent.request is not None and (match := re.fullmatch(
             r"(?i:take (?:(?:just |exactly |only )?one|a) step|step once) (forward|backward|backwards|back)",m,re.IGNORECASE)):

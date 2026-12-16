@@ -116,6 +116,7 @@ class IndependentGhost(EmbodiedGhost):
         self.object_attunement=ObjectAttunement(self.memory.db)
         self.last_scene=None
         self.scene_tracks=SceneTracks()
+        self.interrupted_goal=None
         db=self.memory.db
         with db:
             db.execute("""CREATE TABLE IF NOT EXISTS independent_outcome(
@@ -218,7 +219,8 @@ class IndependentGhost(EmbodiedGhost):
         if seen['brain_context']['priority']=='human_safety':
             return held('human_safety_hold')
         body=seen.get('own_body_sense') or {}
-        decision,state=bind_own_intent(intent,seen['visible'],body.get('motor_available') is True)
+        decision,state=bind_own_intent(intent,seen['visible'],body.get('motor_available') is True,
+                                       continuation=seen.get('interrupted_goal'))
         if decision is None:
             return held(state)
         if decision['intent']=='inspect':
@@ -341,6 +343,19 @@ async def decide(ghost, brain, seen, previous, uid, *, body_request=None):
                    'object_recognition':seen.get('object_notices',[]),
                    'taught_object_candidates':ghost.object_words.candidates(seen),
                    'current_focus': ghost.focus.object if ghost.focus else None}}
+    # Reconsider a physically verified interruption with current observation
+    # and current Heart. The previous target is history, never a motion input.
+    interrupted=ghost.interrupted_goal
+    if interrupted and interrupted["place"]==seen["place"] and 0<seen["step"]-interrupted["frame"]<=8:
+        caller=next((o for o in seen["visible"] if o.get("id")==interrupted["target"]
+                     and o.get("kind")=="person" and o.get("call_binding")=="same_text_sender"),None)
+        state={"target_previous":interrupted["target"],"purpose_previous":interrupted["purpose"],
+               "result_previous":"physically_stopped_before_arrival",
+               "current_speaker_ref":caller["id"] if caller else None}
+        context["autonomous_observation"]["interrupted_goal"]=state
+        seen["interrupted_goal"]=state
+    elif interrupted:
+        ghost.interrupted_goal=None
     if "scene_awareness" in seen and seen["scene_awareness"]["sampled_floor"]:
         # Physical facts go through an evidence-only read before planning.
         # This neither chooses a movement nor equates a visible sample with a route.
@@ -503,6 +518,21 @@ def accept(ghost, body, command):
             speaker_effect(command,body,receipt['intervention']))
     if effect is not None:
         summary['intent_effect']=effect
+    if command.get("intent")=="reach_speaker" and effect:
+        if (effect.get("state")=="blocked" and effect.get("reason")=="speaker_lost"
+                and receipt.get("intervention")=="safety_interlock"
+                and ghost.last_scene and ghost.last_scene.get("step")==command["step"]):
+            previous_target=next((o for o in ghost.last_scene["visible"] if o.get("id")==command["object"]
+                                  and o.get("call_binding")=="same_text_sender"),None)
+            if previous_target is not None:
+                ghost.interrupted_goal={"place":ghost.last_scene["place"],"frame":command["step"],
+                                        "target":command["object"],"purpose":"Reach the person who was observed calling."}
+        elif effect.get("state")=="achieved":
+            ghost.interrupted_goal=None
+    if (command.get("intent")=="wait" and command.get("choice_source")=="brain_ghost"
+            and ghost.last_scene and ghost.last_scene.get("interrupted_goal")):
+        # A pause is a decision, not a fabricated body failure; no route replay.
+        summary["reconsidered_interrupted_goal"]=True
     joint_readback=joint_sense_readback(command,body,receipt['intervention'])
     if joint_readback is not None:
         summary['joint_sense']=joint_readback
