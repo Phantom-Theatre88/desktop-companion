@@ -452,6 +452,9 @@ var open_layout:=false
 var autonomous_layout:=false
 const ROOM_PROP:="room-moving-shape"
 var room_prop:MeshInstance3D
+var restored_room:Node3D
+var restored_seen:Dictionary={}
+var use_original_room:=false
 var room_static_contents:Array=["paper","lamp",DETAIL_ITEM,"item_a","item_b"]
 var room_seconds:=0.
 var room_first_move:=10.
@@ -550,6 +553,7 @@ func step_space_is_observed_clear(at:Vector3)->bool:
 	# Actual collision probes within the current room. Do not treat unknown
 	# floor or collisions as free just because a motor objective exists.
 	if not autonomous_layout or whole==null or whole.floor_below(at).is_empty():return false
+	if restored_room and not restored_room.clear_body_shift(avatar.global_position,at):return false
 	var xz:=Vector2(at.x,at.z)
 	if room_prop and room_prop.visible:
 		var box:=Rect2(Vector2(room_prop.position.x,room_prop.position.z)-
@@ -782,7 +786,8 @@ func _ready() -> void:
 	autonomous_layout=world_layout.begins_with("living-open-autonomous")
 	if autonomous_layout:
 		whole=WholeSupport.new(self)
-		whole.add_level_floor()
+		use_original_room=FileAccess.file_exists(dir.path_join("restore-room"))
+		if not use_original_room:whole.add_level_floor()
 	if autonomous_layout:
 		objects["item_a"]=Vector3(-.54,1.16,1.25)
 		objects["item_b"]=Vector3(.53,1.21,1.39)
@@ -815,8 +820,9 @@ func _ready() -> void:
 			var requested:Variant=ambient.get("static_items")
 			if requested is Array:
 				room_static_contents=room_static_contents.filter(func(x):return x in requested)
-			make_room_prop()
-			load_room_people(ledger.get("room_people",[]))
+			if not use_original_room:
+				make_room_prop()
+				load_room_people(ledger.get("room_people",[]))
 		frozen_review=frozen_review or bool(ledger.get("frozen_review",false))
 		thought_trial=bool(ledger.get("thought_experiment",false))
 		brain_learning=bool(ledger.get("brain_learning",false))
@@ -1014,6 +1020,33 @@ func _ready() -> void:
 		marker.position=objects[key]
 		add_child(marker)
 		object_markers[key]=marker
+	if use_original_room:
+		var adapter:=load("res://nerva/room_restore.gd") as Script
+		if adapter==null:
+			get_tree().quit(8)
+			return
+		if view_only:
+			for child in get_children():
+				if child is WorldEnvironment or child is DirectionalLight3D or child is MeshInstance3D:
+					remove_child(child)
+					child.queue_free()
+		restored_room=adapter.new()
+		add_child(restored_room)
+		if not restored_room.restore(avatar) or not restored_room.attach_floor_surfaces():
+			push_error("Could not restore the original room and floor; no substitute room.")
+			get_tree().quit(8)
+			return
+		objects.clear()
+		room_static_contents.clear()
+		whole.clearance=restored_room.clear_body_shift
+		if view_only:
+			for child in get_children():
+				if child is Camera3D:
+					child.position=Vector3(-1.20,1.34,-.60)
+					child.look_at(Vector3(.02,.91,-2.58),Vector3.UP)
+					child.fov=47.
+					child.far=200.
+			get_window().title="AKARI OS ｜ 元の部屋"
 	if autonomous_layout:setup_eye_surfaces()
 
 ## Observation colliders match rendered props and have no motor collision
@@ -1265,7 +1298,7 @@ func advance_world() -> void:
 		free_layout()
 		return
 	if autonomous_layout:
-		open_room="akari-room"
+		open_room="akari-bedroom-v01" if restored_room else "akari-room"
 		return
 	# Independent time and geometry. Nothing from Ghost's goals or feedback drives this.
 	var milliseconds:=int(Time.get_unix_time_from_system()*1000.0)
@@ -1291,6 +1324,7 @@ func advance_world() -> void:
 func object_is_visible(key:String,mid_motion:=false)->bool:
 	if os_free:return free_visitor_visible if key=="visitor" else key in [DETAIL_ITEM,"障害物"]
 	if autonomous_layout:
+		if restored_room and restored_seen.has(key):return true
 		if key==ROOM_PROP:return not room_prop_visual().is_empty()
 		if room_people.has(key) and room_seconds>=float(room_people[key].until_s):return false
 		if key not in room_static_contents or not objects.has(key):return false
@@ -1593,12 +1627,16 @@ func _process(raw_dt:float) -> void:
 		# arrival time nor the action to take comes from the learner.
 		if drill_box_scene and not new_cart_notice() and timer<1.26:return
 		if not encounter_mode.is_empty():encounter_sample=encounter_now(0.)
+		if restored_room:
+			for key in restored_seen:objects.erase(key)
+			restored_seen=restored_room.see(avatar,rig.to_global(p("head")))
+			for key in restored_seen:objects[key]=restored_seen[key].position
 		var percepts:Array=[]
 		for k in objects:
 			if k in [CART,ROOM_PROP]:continue
 			var shown:=object_is_visible(str(k))
 			if autonomous_layout and not shown:eye_recent.erase(k)
-			if view_only:
+			if view_only and object_markers.has(k):
 				object_markers[k].visible=shown if not autonomous_layout or room_people.has(k) else k in room_static_contents
 			if shown:
 				var p0:Vector3=objects[k]
@@ -1624,6 +1662,13 @@ func _process(raw_dt:float) -> void:
 					var faces:=describe_visible_faces(str(k))
 					if not faces.is_empty():percepts[-1]["surface_observation"]=faces
 				var optics:=optical_features(str(k))
+				if restored_room and restored_seen.has(k):
+					percepts[-1]["distance"]=p0.distance_to(rig.to_global(p("head")))
+					percepts[-1]["bearing_rad"]=atan2(p0.x-avatar.position.x,p0.z-avatar.position.z)
+					percepts[-1]["meaning_unknown"]=true
+					# The selected mesh is only a visible surface, never the identity,
+					# dimensions, or function of the whole piece of furniture.
+					percepts[-1]["visible_form"]="bounded_surface"
 				if not optics.is_empty():
 					percepts[-1]["optics"]=optics
 					percepts[-1]["meaning_unknown"]=true

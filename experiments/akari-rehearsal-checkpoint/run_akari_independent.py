@@ -673,7 +673,11 @@ def daily_body_result(ghost, command, result):
 
 
 async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_factory=None,
-              *, desk_project=None, desk_stream=None, rehearsal=False, motor_mode="train", free_body=False, meet_kim=False):
+              *, desk_project=None, desk_stream=None, rehearsal=False, motor_mode="train", free_body=False, meet_kim=False, original_room=False):
+    if original_room and (rehearsal or free_body):
+        raise ValueError("The original room uses the normal running mode.")
+    if original_room and not all((ROOT / p).is_file() for p in ("room/room.glb","nerva/room_restore.gd")):
+        raise ValueError("The private original-room files are not available. No substitute room.")
     if meet_kim and (not desk_project or rehearsal or free_body):
         raise ValueError("Kimとの初対面は通常のデスクでのみ使えます")
     rehearsal=rehearsal or free_body
@@ -707,11 +711,12 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
             previous = ghost.last_body  # Context only; the old motor command is never replayed.
             ipc = folder/('character-' + token)
             ipc.mkdir(mode=0o700)
+            if original_room:(ipc/'restore-room').touch(mode=0o600)
             if rehearsal:
                 (ipc/'heart-hud').touch(mode=0o600)
             if motor_mode in ('frozen','baseline','off'):
                 (ipc/'freeze-motor').touch(mode=0o600)
-            world = open_world(folder/('rehearsal-environment' if rehearsal else 'environment'))
+            world = open_world(folder/('original-room-environment' if original_room else 'rehearsal-environment' if rehearsal else 'environment'))
             brain_options={'context_tokens':DESK_CONTEXT_TOKENS} if desk_project and brain_factory is BrainEngine else {}
             with brain_factory(folder/'local-brain.log',**brain_options) as brain:
                 desk=Partner(folder,brain,ghost) if desk_project else None
@@ -1023,6 +1028,7 @@ def main():
     p.add_argument('--data-dir', type=Path, default=Path.home()/'.local/share/akari-independent')
     p.add_argument('--godot', default=os.environ.get('AKARI_GODOT', shutil.which('godot') or
                                                      '/Applications/Godot.app/Contents/MacOS/Godot'))
+    p.add_argument('--original-room', action='store_true', help='use the private original room in normal mode')
     p.add_argument('--headless', action='store_true')
     p.add_argument('--project',help='same Ghost for text and body; prefix a directed body request with :体 ; audio off')
     p.add_argument('--work-only', action='store_true', help='process approved local file work without a model or character')
@@ -1038,7 +1044,7 @@ def main():
     if a.cycles < 0: p.error('cycles must be nonnegative')
     folder=a.data_dir.expanduser().resolve()
     asyncio.run(work_only(folder) if a.work_only else run(folder,a.godot,a.headless,a.cycles,desk_project=a.project,
-        rehearsal=a.rehearsal,free_body=a.free_body,meet_kim=a.meet_kim,motor_mode="frozen" if a.freeze_motor else "train"))
+        rehearsal=a.rehearsal,free_body=a.free_body,meet_kim=a.meet_kim,original_room=a.original_room,motor_mode="frozen" if a.freeze_motor else "train"))
 
 if __name__ == '__main__':
     main()

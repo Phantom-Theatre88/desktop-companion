@@ -23,6 +23,8 @@ var probe_rotations:Dictionary={}
 const MAX_TRANSLATION:=.058
 const MAX_ANCHOR_DRIFT:=.034
 
+var clearance:Callable
+
 func _init(stage:Node3D)->void:
 	actor=stage
 
@@ -450,6 +452,9 @@ func _apply_channels(channels:Array,values:Array,intensity:float)->Dictionary:
 	actor.apply_constraints()
 	var solve:=resolve_position(support_anchors_from_snapshot(support0,before))
 	var correction:Vector3=solve.get("offset",Vector3.ZERO)
+	if solve.get("supported",false) and clearance.is_valid():
+		var start:Vector3=actor.avatar.global_position
+		if not clearance.call(start,start+correction):solve["supported"]=false
 	if solve.get("supported",false):
 		actor.avatar.global_position+=correction
 		temporary_offset=correction
