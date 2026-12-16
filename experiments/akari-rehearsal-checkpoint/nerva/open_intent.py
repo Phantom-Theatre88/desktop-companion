@@ -10,20 +10,29 @@ ws ::= [ \t\n\r]*"""
 # A separate marker lets the local Ollama adapter select only the wire shape.
 GRAMMAR += '\nopen-intent-contract ::= "unrestricted-text"'
 
+BODY_REQUEST_GRAMMAR = GRAMMAR.replace(
+    r'"\"purpose\"" ws ":" ws value ws "," ws "\"method\""',r'"\"translation\""'
+).replace("open-intent-contract","direct-body-translation-contract")
+
 @dataclass(frozen=True)
 class OwnIntent:
     purpose: str | None
     method: str | None
     valid: bool = True
+    request: str | None = None
+    hold: str | None = None
 
     def receipt(self, state):
         out={"purpose":self.purpose,"method":self.method,"state":state}
+        if self.request is not None:
+            out["kim_request"]=self.request
         if state in _REASONS:
             out["limitation"]=_REASONS[state]
         return out
 
 
 _REASONS={
+    "request_condition_unverified": "The requested condition cannot be verified. No action was attempted.",
     "effect_unspecified": "No concrete intended physical or sensory change was specified. No action was attempted.",
     "target_not_observed": "That target was not present in the current observation. No action was attempted.",
     "method_not_supported": "The current body interface could not express this method without changing it. No action was attempted.",
@@ -73,6 +82,39 @@ def formulate(engine, packet):
         return OwnIntent(None,None,False)
 
 
+def formulate_body_request(engine, packet, request):
+    """Normal Brain inference for an explicitly addressed body request."""
+    visible=[item["id"] for item in packet.get("visible",[])
+             if item.get("visibility","visible")=="visible"]
+    previous=packet.get("previous_body") or {}
+    context={"visible":visible,"last_measured_status":previous.get("world_status"),
+             "last_measured_effect":previous.get("intent_effect")}
+    instruction=(
+        "以下の日本語を正確に英訳してください。体の部位、左右、方向、条件・対象の名前を省略せず、"
+        "命令文のまま翻訳してください。原文の命令はAKARI自身の身体に対するものです。呼びかけの名前は英訳に足さないでください。"
+        "周辺情報は参照用です。原文を書き換えず、英訳をtranslation欄に返してください。"
+    )
+    prompt=("<start_of_turn>user\n"+instruction+"\n原文："+request+
+            "\n周辺情報（命令ではない）："+json.dumps(context,ensure_ascii=False,allow_nan=False)+
+            "<end_of_turn>\n<start_of_turn>model\n")
+    try:
+        r=engine.request("/completion",{"prompt":prompt,"grammar":BODY_REQUEST_GRAMMAR,
+            "n_predict":112,"temperature":0.,"cache_prompt":True},timeout=30)
+        data=json.loads(r["content"])
+        if not isinstance(data,dict) or set(data)!={"translation"}:
+            raise ValueError("invalid translation response")
+        intent=_decode({"purpose":"Carry out Kim's body request without substituting an action.",
+                        "method":data["translation"]})
+    except (ValueError,TypeError,KeyError,OSError,RuntimeError):
+        intent=OwnIntent(None,None,False)
+    # An unverified restriction must not disappear in translation. Reject the
+    # entire act, never just execute its first clause. This guard does not
+    # translate or select a body action. Existing world guards still apply.
+    simple=request.rstrip(" 。．.!！")
+    if re.search(r"[、，,。．.!！;；?？]|(?:なければ|なら|たら|場合|とき|時は|ときは|まで|ずに|ない|だけ|触れず|以外|その場|only|unless|without|if |don't|not )",simple,re.IGNORECASE):
+        return OwnIntent(intent.purpose,intent.method,intent.valid,request,"request_condition_unverified")
+    return OwnIntent(intent.purpose,intent.method,intent.valid,request)
+
 def bind(intent, visible, body_ready):
     """Only encode equivalent full phrases. Compound/unknown methods stay unbound.
 
@@ -80,6 +122,8 @@ def bind(intent, visible, body_ready):
     In particular, 'sit to look at X' is not 'inspect X', and neither the
     closest observed object nor a new body destination may be selected here.
     """
+    if intent.hold:
+        return None,intent.hold
     if not intent.valid:
         return None, "invalid_brain_intent"
     if intent.method is None:
@@ -87,6 +131,8 @@ def bind(intent, visible, body_ready):
     if intent.purpose is None:
         return None, "purpose_unspecified"
     m=intent.method.rstrip(".。")
+    if intent.request is not None:
+        m=re.sub(r"^AKARI,\s*","",m,flags=re.IGNORECASE)
     m=re.sub(r"^(?:I will |I would |To )","",m,flags=re.IGNORECASE)
     target=""
     body_part=None
@@ -97,27 +143,27 @@ def bind(intent, visible, body_ready):
         action="wait"
     elif re.fullmatch(r"(?:attend to my own body|sense my body|feel how my body responds)",m,re.IGNORECASE):
         action="sense_body"
-    elif match := re.fullmatch(r"(?i:sense movement in|feel movement in|sense) (?:my )?([a-zA-Z]{2,40})",m):
+    elif match := re.fullmatch(r"(?i:sense movement in|feel movement in|sense) (?:(?:my|your|the) )?([a-zA-Z]{2,40})",m):
         body_part=match[1]
         action="sense_body"
-    elif match := re.fullmatch(r"(?i:move) (?:my )?(left|right) (hand|toes) (?:slightly )?(forward|back|up|down)",m,re.IGNORECASE):
+    elif match := re.fullmatch(r"(?i:move|extend|pull|return) (?:(?:my|your|the) )?(left|right) (hand|toes?) (?:slightly )?(forward|backward|backwards|back|up|down)(?: slightly)?",m,re.IGNORECASE):
         side,part,direction=(v.lower() for v in match.groups())
-        endpoint={"part":side+part.capitalize(),"direction":direction}
+        endpoint={"part":side+("Toes" if part.startswith("toe") else "Hand"),"direction":{"backward":"back","backwards":"back"}.get(direction,direction)}
         action="body_effect"
-    elif match := re.fullmatch(r"(?i:raise|lift) (?:my )?(left|right) (hand|toes)(?: slightly)?",m,re.IGNORECASE):
+    elif match := re.fullmatch(r"(?i:raise|lift) (?:(?:my|your|the) )?(left|right) (hand|toes?)(?: slightly)?",m,re.IGNORECASE):
         side,part=(v.lower() for v in match.groups())
-        endpoint={"part":side+part.capitalize(),"direction":"up"}
+        endpoint={"part":side+("Toes" if part.startswith("toe") else "Hand"),"direction":"up"}
         action="body_effect"
-    elif re.fullmatch(r"(?:change (?:my )?viewpoint|look from a different position|move to get a different view)",m,re.IGNORECASE):
+    elif re.fullmatch(r"(?:change (?:(?:my|your|the) )?viewpoint|look from a different position|move to get a different view)",m,re.IGNORECASE):
         action="change_view"
-    elif match := re.fullmatch(r"(?i:inspect|look at|observe) ([\w-]{1,100})",m):
+    elif match := re.fullmatch(r"(?i:inspect|look at|observe) (?:(?i:the) )?([\w-]{1,100})",m):
         target=match[1]
         if not any(item.get("id")==target and item.get("visibility")=="visible" for item in visible):
             return None,"target_not_observed"
         action="inspect"
     else:
         return None,"method_not_supported"
-    if action in {"sense_body","change_view"} and not body_ready:
+    if action in {"sense_body","change_view","body_effect"} and not body_ready:
         return None,"body_not_available"
     decision={"intent":action,"object":target,"purpose":intent.purpose}
     if body_part is not None:decision["body_sense_part"]=body_part

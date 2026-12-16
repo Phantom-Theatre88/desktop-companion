@@ -26,6 +26,8 @@ SCHEMAS={
 
 
 def schema_for(grammar):
+    if grammar and 'direct-body-translation-contract' in grammar:
+        return _object(translation={"anyOf":[{"type":"null"},TEXT]})
     if grammar and 'open-intent-contract' in grammar:
         optional_text={"anyOf":[{"type":"null"},TEXT]}
         return _object(purpose=optional_text,method=optional_text)

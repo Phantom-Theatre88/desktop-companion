@@ -28,7 +28,7 @@ from embodied_ghost import EmbodiedGhost
 from ghost_clock import wall_ms
 from ghost_goals import Focus
 from self_direction import propose, validate, UNAVAILABLE
-from nerva.open_intent import OwnIntent, bind as bind_own_intent, formulate as formulate_own_intent
+from nerva.open_intent import OwnIntent, bind as bind_own_intent, formulate as formulate_own_intent, formulate_body_request
 from independent_experience import ExperienceIndex
 from view_memory import ViewMemory
 from body_learning import BodyLearning, numbers
@@ -306,7 +306,7 @@ class IndependentGhost(EmbodiedGhost):
         return (seen['brain_context']['priority']!='human_safety' and
                 any(o['id']==target and o.get('route_observed')=='clear' for o in seen['visible']))
 
-async def decide(ghost, brain, seen, previous, uid):
+async def decide(ghost, brain, seen, previous, uid, *, body_request=None):
     # Perceptual experience belongs to AKARI, not the rehearsal flag.
     seen['object_notices']=ghost.object_attunement.look(seen,ghost.runtime)
     seen['view_history']=ghost.views.current(seen)
@@ -324,6 +324,8 @@ async def decide(ghost, brain, seen, previous, uid):
                    'object_recognition':seen.get('object_notices',[]),
                    'taught_object_candidates':ghost.object_words.candidates(seen),
                    'current_focus': ghost.focus.object if ghost.focus else None}}
+    if body_request is not None:
+        context['addressed']=True
     memo = await asyncio.to_thread(brain.review,seen,context,{})
     seen['brain_context'] = {'priority': memo['priority'], 'summary': memo['summary']}
     packet=context['autonomous_observation']
@@ -336,7 +338,10 @@ async def decide(ghost, brain, seen, previous, uid):
         packet['body_sense_limits']={'floor_contact':None,'load_or_pressure':None}
         packet['estimated_support']=seen.get('whole_support')
         packet['whole_body_experience_count']=ghost.whole.count()
-    if hasattr(brain,'form_purpose'):
+    if body_request is not None:
+        # Operator-directed checking is separate from self-initiated action.
+        engine=lambda data:formulate_body_request(brain,data,body_request)
+    elif hasattr(brain,'form_purpose'):
         engine=brain.form_purpose
     elif 'room_heading' in seen:
         engine=lambda data:formulate_own_intent(brain,data)
@@ -604,7 +609,28 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
             brain_options={'context_tokens':DESK_CONTEXT_TOKENS} if desk_project and brain_factory is BrainEngine else {}
             with brain_factory(folder/'local-brain.log',**brain_options) as brain:
                 desk=Partner(folder,brain,ghost) if desk_project else None
-                input_waiting=lambda:bool(stream is not None and select.select([stream],[],[],0)[0])
+                stdin_buffer=b""
+                def input_waiting():
+                    return bool(b"\n" in stdin_buffer or
+                                (stream is not None and select.select([stream],[],[],0)[0]))
+                def read_input():
+                    nonlocal stream,stdin_buffer
+                    if desk_stream is not None:
+                        return stream.readline()
+                    if b"\n" not in stdin_buffer and stream is not None:
+                        chunk=os.read(stream.fileno(),4096)
+                        if not chunk:stream=None
+                        stdin_buffer+=chunk
+                        if len(stdin_buffer)>65536:
+                            stdin_buffer=b""
+                            raise ValueError("入力が長すぎるよ。")
+                    if b"\n" in stdin_buffer:
+                        line,stdin_buffer=stdin_buffer.split(b"\n",1)
+                    elif stream is None and stdin_buffer:
+                        line,stdin_buffer=stdin_buffer,b""
+                    else:
+                        return "" if stream is None else None
+                    return line.decode("utf-8",errors="strict")
                 queued=[]
                 if desk:
                     with Inbox(folder) as box:box.history(desk_project)
@@ -631,15 +657,27 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                             'levels':heart_snapshot(ghost),'extra':extra})
                     while not stop.is_set() and not (folder/'STOP').exists() and (not cycles or step < cycles):
                         lesson=None
+                        body_request=None
                         if desk and not queued and input_waiting():
-                            entry=stream.readline()
+                            try:
+                                entry=read_input()
+                            except (ValueError, UnicodeError) as error:
+                                entry=None
+                                print(f"AKARI > {error}",flush=True)
                             if entry=="":
                                 stream=None
-                            elif entry.strip():
+                            elif entry is not None and entry.strip():
                                 try:
-                                    lesson=lesson_input(entry.strip()) if not rehearsal else None
-                                    if lesson is None:
-                                        desk_project=handle_input(desk,desk_project,entry.strip(),present=queued.append)
+                                    line=entry.strip()
+                                    if not rehearsal and not free_body and line.startswith(":体 "):
+                                        body_request=line[3:].strip()
+                                        if not body_request or len(body_request)>240 or any(ord(c)<32 for c in body_request):
+                                            body_request=None
+                                            raise ValueError("身体への指示は240字以内の1行で入力してね。")
+                                    else:
+                                        lesson=lesson_input(line) if not rehearsal else None
+                                        if lesson is None:
+                                            desk_project=handle_input(desk,desk_project,line,present=queued.append)
                                 except (ValueError,MemoryUnavailable) as error:
                                     print(f"AKARI > {error}",flush=True)
                         intake = await asyncio.to_thread(inbox_step, folder, brain)
@@ -678,7 +716,7 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                         before_heart=heart_snapshot(ghost) if free_body else {}
                         await show_heart('observed',hud)
                         await take_critique()
-                        command = await decide(ghost, brain, seen, previous, f'{token}-{step}')
+                        command = await decide(ghost, brain, seen, previous, f'{token}-{step}',body_request=body_request)
                         await take_critique()
                         if command.get('body_sense_part') or command.get('endpoint_effect'):
                             command={**command,'body_sense_enabled':not rehearsal and motor_mode!='off'}
@@ -717,7 +755,7 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                         first_meeting = False
                         object_disclosure=None
                         is_safe_talk=allows_desk_talk(command, seen)
-                        if desk and not queued and is_safe_talk:
+                        if desk and body_request is None and not queued and is_safe_talk:
                             if meet_kim and command['intent'] in ('wait','inspect'):
                                 unsolicited=desk.first_meeting(input_waiting,world=seen)
                                 first_meeting=unsolicited is not None
@@ -757,6 +795,12 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                             result=await port.incoming(app,'finish',lambda r:r.get('id')==command['id'],deadline=deadline)
                         await take_critique()
                         previous = accept(ghost, result, command)
+                        if body_request is not None:
+                            effect=previous.get('intent_effect') or {}
+                            msg=effect.get('state') or previous['world_status']
+                            print('Brain→Ghost→NERVA→仮義体→Ghost | '+json.dumps({
+                                'request':body_request,'handoff':previous.get('intent_handoff'),
+                                'result':msg,'effect':effect},ensure_ascii=False),flush=True)
                         motion=result.get('free_motion',{})
                         unassisted=(previous['evidence']['intervention']=='none_reported'
                                     and previous['evidence']['motion_revision'] is None)
@@ -826,11 +870,11 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                         step += 1
                         dump(folder/'status.json', {'state':'running','run':token,'verified_results':step,
                              'last_intent':previous['verb'],'last_result':previous['world_status'],
-                             'intent_handoff':previous.get('intent_handoff'),
+                             'intent_handoff':previous.get('intent_handoff'),'intent_effect':previous.get('intent_effect'),
                              'purpose':command.get('purpose'),'choice_source':command.get('choice_source'),
                              'outcome_evidence':previous['evidence'],
                              'daily_body_expressed':body_expressed,'motor_learning':previous.get('motor_learning')})
-                        print(f'{step} | {seen["place"]} | AKARI: {previous["verb"] or "未実行"} | NERVA: {previous["world_status"]}'
+                        print(f'{step} | {seen["place"]} | AKARI: {previous["verb"] or "未実行"} | NERVA: {(previous.get("intent_effect") or {}).get("state",previous["world_status"])}'
                               + (f' | {motor_note}' if rehearsal else ''), flush=True)
             status = 'stopped'
         finally:
@@ -874,7 +918,7 @@ def main():
     p.add_argument('--godot', default=os.environ.get('AKARI_GODOT', shutil.which('godot') or
                                                      '/Applications/Godot.app/Contents/MacOS/Godot'))
     p.add_argument('--headless', action='store_true')
-    p.add_argument('--project',help='use the same local Ghost for the named text desk and body; audio off')
+    p.add_argument('--project',help='same Ghost for text and body; prefix a directed body request with :体 ; audio off')
     p.add_argument('--work-only', action='store_true', help='process approved local file work without a model or character')
     p.add_argument('--cycles', type=int, default=0, help='limit for verification only; normally runs until stopped')
     p.add_argument('--rehearsal', action='store_true', help='varied local Godot conditions in the same AKARI OS')
