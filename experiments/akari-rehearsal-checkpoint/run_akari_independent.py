@@ -516,6 +516,8 @@ def accept(ghost, body, command):
             summary['intent_handoff']['motor_execution']={
                 'step_no_controller':'not_executed_no_controller',
                 'step_guarded':'blocked',
+                'step_settled':'motion_measured',
+                'step_incomplete':'attempted_not_achieved',
             }.get(summary['world_status'],'unconfirmed')
         if command.get('choice_source')=='nerva_handoff':
             summary.update(world_status=handoff['state'],verb=None)

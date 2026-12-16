@@ -47,7 +47,7 @@ def step_effect(command, actual, intervention):
         return {**result,"state":"blocked","reason":raw.get("guard") or intervention}
     trace=raw.get("frames")
     final=raw.get("retained")
-    if (not isinstance(trace,list) or not 5<=len(trace)<=60 or not all(sample(r) for r in trace)
+    if (not isinstance(trace,list) or not 5<=len(trace)<=88 or not all(sample(r) for r in trace)
             or not sample(final) or not all(0 < b["t"]-a["t"] <= .16 for a,b in zip(trace,trace[1:]))
             or not 0 <= final["t"]-trace[-1]["t"] <= .16):
         return {**result,"state":"unconfirmed","reason":"missing_floor_samples"}
@@ -58,7 +58,9 @@ def step_effect(command, actual, intervention):
     physical={"samples":len(trace),"hip_advance_m":round(advance,4),"whole_foot_clearance_m":clearance,
               "floor_contact":"geometry_only"}
     if raw.get("controller")!="active":
-        return {**result,**physical,"state":"not_achieved","reason":"no_continuous_step_controller"}
+        return {**result,**physical,"state":"not_achieved","reason":raw.get("controller_reason") or "no_continuous_step_controller"}
+    if raw.get("controller_reason"):
+        return {**result,**physical,"state":"not_achieved","reason":raw["controller_reason"]}
     if not all(contact(start,s) and contact(final,s) for s in SIDES):
         return {**result,**physical,"state":"not_achieved","reason":"two_supported_endpoints_not_verified"}
     if any(min(f[s]["gaps"])<-.012 for f in [*trace,final] for s in SIDES):

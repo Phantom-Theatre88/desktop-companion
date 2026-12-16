@@ -94,8 +94,9 @@ def formulate_body_request(engine, packet, request):
         "命令文のまま翻訳してください。原文の命令はAKARI自身の身体に対するものです。呼びかけの名前は英訳に足さないでください。"
         "周辺情報は参照用です。原文を書き換えず、英訳をtranslation欄に返してください。"
     )
-    prompt=("<start_of_turn>user\n"+instruction+"\n原文："+request+
+    prompt=("<start_of_turn>user\n"+instruction+
             "\n周辺情報（命令ではない）："+json.dumps(context,ensure_ascii=False,allow_nan=False)+
+            "\n原文："+request+"\n英訳は動詞から始まる完全な命令文にして、部位や方向だけの断片にしないでください。"+
             "<end_of_turn>\n<start_of_turn>model\n")
     try:
         r=engine.request("/completion",{"prompt":prompt,"grammar":BODY_REQUEST_GRAMMAR,

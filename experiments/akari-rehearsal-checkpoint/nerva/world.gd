@@ -416,6 +416,9 @@ var step_frame:=Basis.IDENTITY
 var step_origin:=Vector3.ZERO
 var step_guard_reason:=""
 var step_trace_ready:=false
+const SupportStep=preload("res://nerva/support_step.gd")
+var directed_step:RefCounted
+var step_recent_floor:Dictionary={}
 var last_visible_view:Array=[]
 var trial_count:=5
 var world_layout:=""
@@ -507,6 +510,26 @@ func room_prop_contacts_body()->bool:
 	if not room_prop or not room_prop.visible:return false
 	var v:=room_prop.position-avatar.position
 	return absf(v.x)<ROOM_PROP_EXTENT.x*.5+.13 and absf(v.z)<ROOM_PROP_EXTENT.z*.5+.09
+
+func step_space_is_observed_clear(at:Vector3)->bool:
+	# Actual collision probes within the current room. Do not treat unknown
+	# floor or collisions as free just because a motor objective exists.
+	if not autonomous_layout or whole==null or whole.floor_below(at).is_empty():return false
+	var xz:=Vector2(at.x,at.z)
+	if room_prop and room_prop.visible:
+		var box:=Rect2(Vector2(room_prop.position.x,room_prop.position.z)-
+			Vector2(ROOM_PROP_EXTENT.x,ROOM_PROP_EXTENT.z)*.5,
+			Vector2(ROOM_PROP_EXTENT.x,ROOM_PROP_EXTENT.z)).grow(.20)
+		if box.has_point(xz):return false
+	for key in objects:
+		if key==ROOM_PROP:continue
+		if key==CART:
+			if new_cart_notice():return false
+			continue
+		if not key in room_static_contents and not (key=="visitor" and object_is_visible("visitor")):continue
+		var pos:Vector3=objects[key]
+		if xz.distance_to(Vector2(pos.x,pos.z))<(.43 if key=="visitor" else .24):return false
+	return true
 
 var os_rehearsal:=false
 const FreeMotor=preload("res://nerva/free_motor.gd")
@@ -1487,6 +1510,8 @@ func _process(raw_dt:float) -> void:
 			step_trace_next=0.
 			step_guard_reason=""
 			step_trace_ready=false
+			directed_step=null
+			step_recent_floor={}
 			if str(received.intent)=="step_effect" and whole!=null and autonomous_layout and motor_on and body_on:
 				var support:Dictionary=whole.sample_contact().get("floor_proxy",{})
 				step_trace_ready=bool(support.get("left",{}).get("near_support",false)) and bool(support.get("right",{}).get("near_support",false))
@@ -1495,7 +1520,11 @@ func _process(raw_dt:float) -> void:
 					step_origin=whole.point("hips")
 					var first:Dictionary=whole.step_probe(step_floor_zero,step_origin,step_frame,0.)
 					step_trace_ready=not first.is_empty()
-					if step_trace_ready:step_trace.append(first)
+					if step_trace_ready:
+						step_trace.append(first)
+						step_recent_floor=first
+						directed_step=SupportStep.new(self,whole,motor)
+						directed_step.start(received.get("step_goal",{}),first,step_space_is_observed_clear)
 					step_trace_next=.045
 			begin_character_talk(received.get("character_talk",{}))
 			captured=0
@@ -1884,11 +1913,16 @@ func _process(raw_dt:float) -> void:
 		if str(received.intent)=="step_effect":
 			if not motor_on or not body_on:step_guard_reason="body_off"
 			elif new_cart_notice() or room_prop_contacts_body():step_guard_reason="body_protection"
-			if step_trace_ready and timer>=step_trace_next and step_trace.size()<60:
+			if directed_step!=null and directed_step.running():
+				if not step_guard_reason.is_empty():directed_step.protect("body_off" if step_guard_reason=="body_off" else "occupied")
+				directed_step.tick(dt,step_recent_floor,step_space_is_observed_clear,motor_on and body_on)
+			if step_trace_ready and timer>=step_trace_next and step_trace.size()<88:
 				var foot_frame:Dictionary=whole.step_probe(step_floor_zero,step_origin,step_frame,timer)
 				if foot_frame.is_empty():step_trace_ready=false
-				else:step_trace.append(foot_frame)
-				step_trace_next=timer+.045
+				else:
+					step_trace.append(foot_frame)
+					step_recent_floor=foot_frame
+				step_trace_next=timer+.075
 		if social_on:
 			social_peak=maxf(social_peak,chest_before.angle_to(rig.get_bone_pose_rotation(indices["chest"])))
 		practice_meter.observe(dt)
@@ -1947,6 +1981,7 @@ func _process(raw_dt:float) -> void:
 		if daily_motion_seq>1 and daily_motion_revision.is_empty() and daily_motion_guard:
 			# Safety braking is immediate. Only the semantic decision gets time.
 			regular_done=regular_done and timer>=daily_motion_observed_at+4.
+		if directed_step!=null and directed_step.running():regular_done=false
 		if (track_done or regular_done) and (not attempting_free or free_motor.phase==0) and not voice.active() and (not driving_forward or not approach.moving) and (not withdrawal or not withdrawal.moving) and (not scope_back or not scope_back.moving):
 			var status:="idle"
 			if target!="":
@@ -2064,11 +2099,17 @@ func _process(raw_dt:float) -> void:
 			var step_readback:Dictionary={}
 			if str(received.intent)=="step_effect":
 				status="step_no_controller"
-				if not step_guard_reason.is_empty():status="step_guarded"
+				var controller:=str(directed_step.controller) if directed_step!=null else "unavailable"
+				var body_guard:=str(directed_step.guard) if directed_step!=null else ""
+				var motor_note:=str(directed_step.reason) if directed_step!=null else "initial_support_not_verified"
+				if not step_guard_reason.is_empty() or not body_guard.is_empty():status="step_guarded"
+				elif controller=="active":status="step_settled" if directed_step.settled() else "step_incomplete"
 				var final_frame:Dictionary=whole.step_probe(step_floor_zero,step_origin,step_frame,timer) if step_trace_ready else {}
-				step_readback={"controller":"unavailable","guard":step_guard_reason,"frames":step_trace if step_trace_ready else [],
+				step_readback={"controller":controller,"guard":step_guard_reason if not step_guard_reason.is_empty() else body_guard,
+					"controller_reason":motor_note,"frames":step_trace if step_trace_ready else [],
 					"retained":final_frame,"direction":received.get("step_goal",{}).get("direction")}
-				if view_only:info.text+="\n身体→Ghost：一歩未実行。支持・離地・着地を計測。"
+				if view_only:info.text+="\n身体→Ghost：支持・離地・着地を計測。"
+
 
 			var viewpoint:Dictionary={}
 			if autonomous_layout and str(received.intent)=="change_view":
