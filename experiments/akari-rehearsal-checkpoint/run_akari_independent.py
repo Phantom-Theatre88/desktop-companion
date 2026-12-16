@@ -1092,6 +1092,8 @@ def main():
                                                      '/Applications/Godot.app/Contents/MacOS/Godot'))
     p.add_argument('--original-room', action='store_true', help='use the private original room in normal mode')
     p.add_argument('--headless', action='store_true')
+    p.add_argument('--physics-training', action='store_true', help='AKARI Brain/Ghost with the developmental 3D physics body')
+    p.add_argument('--physics-stage',choices=('clear','obstacle'),default='clear')
     p.add_argument('--project',help='same Ghost for text and body; prefix a directed body request with :体 ; audio off')
     p.add_argument('--work-only', action='store_true', help='process approved local file work without a model or character')
     p.add_argument('--cycles', type=int, default=0, help='limit for verification only; normally runs until stopped')
@@ -1105,6 +1107,14 @@ def main():
     if a.work_only and a.project: p.error('--project needs the body runtime')
     if a.cycles < 0: p.error('cycles must be nonnegative')
     folder=a.data_dir.expanduser().resolve()
+    if a.physics_training:
+        if a.work_only or a.project or a.original_room or a.rehearsal or a.free_body or a.meet_kim:
+            p.error('physics-training accepts the developmental body only, not a room, work, or display mode')
+        if not a.cycles:
+            p.error('physics-training requires an explicit bounded --cycles')
+        from nerva.physics_training import run as physical_run
+        physical_run(folder, a.cycles, learn=not a.freeze_motor,stage=a.physics_stage)
+        return
     asyncio.run(work_only(folder) if a.work_only else run(folder,a.godot,a.headless,a.cycles,desk_project=a.project,
         rehearsal=a.rehearsal,free_body=a.free_body,meet_kim=a.meet_kim,original_room=a.original_room,motor_mode="frozen" if a.freeze_motor else "train"))
 
