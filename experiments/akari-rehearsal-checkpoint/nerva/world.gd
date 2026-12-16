@@ -419,6 +419,9 @@ var step_trace_ready:=false
 const SupportStep=preload("res://nerva/support_step.gd")
 var directed_step:RefCounted
 var step_recent_floor:Dictionary={}
+const SpeakerApproach=preload("res://nerva/speaker_approach.gd")
+var room_people:Dictionary={}
+var speaker_goal:RefCounted
 var last_visible_view:Array=[]
 var trial_count:=5
 var world_layout:=""
@@ -511,6 +514,24 @@ func room_prop_contacts_body()->bool:
 	var v:=room_prop.position-avatar.position
 	return absf(v.x)<ROOM_PROP_EXTENT.x*.5+.13 and absf(v.z)<ROOM_PROP_EXTENT.z*.5+.09
 
+func load_room_people(config:Variant)->void:
+	if not config is Array:return
+	for raw in config.slice(0,6):
+		if not raw is Dictionary or not raw.get("id") is String:continue
+		var key:String=raw.id
+		if not key.begins_with("person-") or key.length()>40 or objects.has(key):continue
+		var pos:Variant=raw.get("xz")
+		if not pos is Array or pos.size()!=2:continue
+		if not (pos[0] is float or pos[0] is int) or not (pos[1] is float or pos[1] is int):continue
+		if not is_finite(float(pos[0])) or not is_finite(float(pos[1])) or absf(float(pos[0]))>2. or absf(float(pos[1]))>3.:continue
+		objects[key]=Vector3(float(pos[0]),.82,float(pos[1]))
+		room_static_contents.append(key)
+		room_people[key]={"text_speaker":raw.get("text_speaker")==true,"until_s":clampf(float(raw.until_s),.2,60.) if raw.has("until_s") else INF}
+
+func observed_speaker(id:String)->Dictionary:
+	if not room_people.has(id) or not room_people[id].text_speaker or not object_is_visible(id):return {}
+	return {"id":id,"position":objects[id]}
+
 func step_space_is_observed_clear(at:Vector3)->bool:
 	# Actual collision probes within the current room. Do not treat unknown
 	# floor or collisions as free just because a motor objective exists.
@@ -523,12 +544,13 @@ func step_space_is_observed_clear(at:Vector3)->bool:
 		if box.has_point(xz):return false
 	for key in objects:
 		if key==ROOM_PROP:continue
+		if room_people.has(key) and room_seconds>=float(room_people[key].until_s):continue
 		if key==CART:
 			if new_cart_notice():return false
 			continue
 		if not key in room_static_contents and not (key=="visitor" and object_is_visible("visitor")):continue
 		var pos:Vector3=objects[key]
-		if xz.distance_to(Vector2(pos.x,pos.z))<(.43 if key=="visitor" else .24):return false
+		if xz.distance_to(Vector2(pos.x,pos.z))<(.43 if key=="visitor" or room_people.has(key) else .24):return false
 	return true
 
 var os_rehearsal:=false
@@ -780,6 +802,7 @@ func _ready() -> void:
 			if requested is Array:
 				room_static_contents=room_static_contents.filter(func(x):return x in requested)
 			make_room_prop()
+			load_room_people(ledger.get("room_people",[]))
 		frozen_review=frozen_review or bool(ledger.get("frozen_review",false))
 		thought_trial=bool(ledger.get("thought_experiment",false))
 		brain_learning=bool(ledger.get("brain_learning",false))
@@ -966,7 +989,7 @@ func _ready() -> void:
 			finish_material.albedo_color=Color("#898a95") if key=="item_a" else Color("#677863")
 			prop.material=finish_material
 			marker.mesh=prop
-		if key=="visitor" and (os_free or drill_scenes.any(func(x):return x.size()>7)):
+		if room_people.has(key) or (key=="visitor" and (os_free or drill_scenes.any(func(x):return x.size()>7))):
 			var figure:=CapsuleMesh.new()
 			figure.radius=.15
 			figure.height=1.64
@@ -1052,6 +1075,7 @@ func object_is_visible(key:String,mid_motion:=false)->bool:
 	if os_free:return free_visitor_visible if key=="visitor" else key in [DETAIL_ITEM,"障害物"]
 	if autonomous_layout:
 		if key==ROOM_PROP:return not room_prop_visual().is_empty()
+		if room_people.has(key) and room_seconds>=float(room_people[key].until_s):return false
 		if key not in room_static_contents or not objects.has(key):return false
 		var v:Vector3=objects[key]-avatar.position
 		return absf(wrapf(atan2(v.x,v.z)-avatar.rotation.y,-PI,PI))<=1.12
@@ -1280,7 +1304,10 @@ func aisle_clear(mid_motion:bool)->bool:
 func _process(raw_dt:float) -> void:
 	var dt:=minf(raw_dt,.05)
 	poll_socket()
-	if autonomous_layout:advance_room_prop(dt)
+	if autonomous_layout:
+		advance_room_prop(dt)
+		for key in room_people:
+			if object_markers.has(key):object_markers[key].visible=room_seconds<float(room_people[key].until_s)
 	if os_free:tick_free_environment()
 	update_free_critique()
 	if heart_hud:
@@ -1352,7 +1379,7 @@ func _process(raw_dt:float) -> void:
 			if k in [CART,ROOM_PROP]:continue
 			var shown:=object_is_visible(str(k))
 			if view_only:
-				object_markers[k].visible=shown if not autonomous_layout else k in room_static_contents
+				object_markers[k].visible=shown if not autonomous_layout or room_people.has(k) else k in room_static_contents
 			if shown:
 				var p0:Vector3=objects[k]
 				var config:Dictionary=features.get(k,{})
@@ -1368,6 +1395,11 @@ func _process(raw_dt:float) -> void:
 					"observed_approach_m_s":.58 if open_approach and k=="passing_fixture" else 0.,
 					"identity":config.get("identity",(unfamiliar_actor_name if not unfamiliar_mode.is_empty() else "visit-avatar-A") if k=="visitor" else null),
 					"meaning_unknown":bool(config.get("meaning_unknown",str(k).begins_with("unlabeled_"))) or (k==DETAIL_ITEM and not unfamiliar_mode.is_empty())})
+				if room_people.has(k):
+					percepts[-1]["kind"]="person"
+					if room_people[k].text_speaker:percepts[-1]["call_binding"]="same_text_sender"
+					var delta:Vector3=p0-avatar.position
+					percepts[-1]["distance"]=Vector2(delta.x,delta.z).length()
 				var optics:=optical_features(str(k))
 				if not optics.is_empty():
 					percepts[-1]["optics"]=optics
@@ -1511,6 +1543,9 @@ func _process(raw_dt:float) -> void:
 			step_guard_reason=""
 			step_trace_ready=false
 			directed_step=null
+			speaker_goal=null
+			if str(received.intent)=="reach_speaker" and whole!=null and autonomous_layout:
+				speaker_goal=SpeakerApproach.new(self,whole,motor,str(received.object))
 			step_recent_floor={}
 			if str(received.intent)=="step_effect" and whole!=null and autonomous_layout and motor_on and body_on:
 				var support:Dictionary=whole.sample_contact().get("floor_proxy",{})
@@ -1910,6 +1945,8 @@ func _process(raw_dt:float) -> void:
 					var achieved:Vector3=(baseline.inverse()*rig.get_bone_pose_rotation(joint)).get_euler()
 					body_sample={"angles_rad":[achieved.x,achieved.z],"hand_shift_m":[delta.x,delta.y,delta.z],"intervened":not motor_on or not body_on}
 		apply_constraints()
+		if speaker_goal!=null and speaker_goal.running():
+			speaker_goal.tick(dt,observed_speaker(target),step_space_is_observed_clear,motor_on and body_on)
 		if str(received.intent)=="step_effect":
 			if not motor_on or not body_on:step_guard_reason="body_off"
 			elif new_cart_notice() or room_prop_contacts_body():step_guard_reason="body_protection"
@@ -1982,6 +2019,7 @@ func _process(raw_dt:float) -> void:
 			# Safety braking is immediate. Only the semantic decision gets time.
 			regular_done=regular_done and timer>=daily_motion_observed_at+4.
 		if directed_step!=null and directed_step.running():regular_done=false
+		if speaker_goal!=null and speaker_goal.running():regular_done=false
 		if (track_done or regular_done) and (not attempting_free or free_motor.phase==0) and not voice.active() and (not driving_forward or not approach.moving) and (not withdrawal or not withdrawal.moving) and (not scope_back or not scope_back.moving):
 			var status:="idle"
 			if target!="":
@@ -2124,7 +2162,9 @@ func _process(raw_dt:float) -> void:
 							visible_after.append(str(key))
 					viewpoint["after_ids"]=visible_after
 					viewpoint["sight_sampled"]=true
-			write("finish",{"daily_motion":{"observations":daily_motion_seq,
+			var approached_speaker:Dictionary=speaker_goal.receipt() if speaker_goal!=null else {}
+			if not approached_speaker.is_empty():status="speaker_"+str(approached_speaker.state)
+			write("finish",{"speaker_readback":approached_speaker,"daily_motion":{"observations":daily_motion_seq,
 				"revision":daily_motion_revision,"guard":daily_motion_guard,
 				"room_prop":{"observed":room_prop_observed,"block_s":room_prop_blocked_at,
 					"settled_s":room_prop_settled_at,"contact":room_prop_contact_observed}

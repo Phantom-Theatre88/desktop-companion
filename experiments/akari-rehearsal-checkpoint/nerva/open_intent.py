@@ -34,6 +34,7 @@ class OwnIntent:
 _REASONS={
     "request_condition_unverified": "The requested condition cannot be verified. No action was attempted.",
     "effect_unspecified": "No concrete intended physical or sensory change was specified. No action was attempted.",
+    "speaker_not_located": "The person who spoke is not identified in the current observation. No movement was attempted.",
     "target_not_observed": "That target was not present in the current observation. No action was attempted.",
     "method_not_supported": "The current body interface could not express this method without changing it. No action was attempted.",
     "body_not_available": "No available body control was verified for this act. No action was attempted.",
@@ -92,7 +93,7 @@ def formulate_body_request(engine, packet, request):
     instruction=(
         "以下の日本語を正確に英訳してください。体の部位、左右、方向、条件・対象の名前を省略せず、"
         "命令文のまま翻訳してください。原文の命令はAKARI自身の身体に対するものです。呼びかけの名前は英訳に足さないでください。"
-        "周辺情報は参照用です。原文を書き換えず、英訳をtranslation欄に返してください。"
+        "相手のところへ来る依頼を、歩数や方向だけの指示に置き換えないでください。周辺情報は参照用です。原文を書き換えず、英訳をtranslation欄に返してください。"
     )
     prompt=("<start_of_turn>user\n"+instruction+
             "\n周辺情報（命令ではない）："+json.dumps(context,ensure_ascii=False,allow_nan=False)+
@@ -134,6 +135,8 @@ def bind(intent, visible, body_ready):
     m=intent.method.rstrip(".。")
     if intent.request is not None:
         m=re.sub(r"^AKARI,\s*","",m,flags=re.IGNORECASE)
+        m=re.sub(r"(?:,?\s+)(?:AKARI|please)$","",m,flags=re.IGNORECASE)
+        m=re.sub(r"^please,?\s+","",m,flags=re.IGNORECASE)
     m=re.sub(r"^(?:I will |I would |To )","",m,flags=re.IGNORECASE)
     target=""
     body_part=None
@@ -156,6 +159,14 @@ def bind(intent, visible, body_ready):
         side,part=(v.lower() for v in match.groups())
         endpoint={"part":side+("Toes" if part.startswith("toe") else "Hand"),"direction":"up"}
         action="body_effect"
+    elif intent.request is not None and re.fullmatch(
+            r"(?i:come (?:over(?: here| to me)?|here|to me|up to me|closer(?: to me)?|forward(?: to me)?)|approach me|walk (?:over )?to me)",m):
+        callers=[x for x in visible if x.get("visibility")=="visible" and x.get("kind")=="person"
+                 and x.get("call_binding")=="same_text_sender" and isinstance(x.get("id"),str)]
+        if len(callers)!=1:
+            return None,"speaker_not_located"
+        target=callers[0]["id"]
+        action="reach_speaker"
     elif intent.request is not None and (match := re.fullmatch(
             r"(?i:take (?:(?:just |exactly |only )?one|a) step|step once) (forward|backward|backwards|back)",m,re.IGNORECASE)):
         # Only an explicitly addressed, single-step goal; no path or motion here.
@@ -170,7 +181,7 @@ def bind(intent, visible, body_ready):
         action="inspect"
     else:
         return None,"method_not_supported"
-    if action in {"sense_body","change_view","body_effect","step_effect"} and not body_ready:
+    if action in {"sense_body","change_view","body_effect","step_effect","reach_speaker"} and not body_ready:
         return None,"body_not_available"
     decision={"intent":action,"object":target,"purpose":intent.purpose}
     if body_part is not None:decision["body_sense_part"]=body_part

@@ -30,6 +30,7 @@ from ghost_goals import Focus
 from self_direction import propose, validate, UNAVAILABLE
 from nerva.open_intent import OwnIntent, bind as bind_own_intent, formulate as formulate_own_intent, formulate_body_request
 from nerva.step_evidence import step_effect
+from nerva.speaker_evidence import speaker_effect
 from independent_experience import ExperienceIndex
 from view_memory import ViewMemory
 from body_learning import BodyLearning, numbers
@@ -49,7 +50,7 @@ from world_clock import open_world
 PERCEPT_FIELDS = frozenset(('id', 'visibility', 'kind', 'distance', 'brightness',
     'relative_m', 'bearing_rad', 'visible_form', 'observed_approach_m_s', 'identity',
     'meaning_unknown', 'route_observed', 'detail', 'foot_in_path', 'heading_toward_feet',
-    'observed_lateral_speed_m_s', 'public_call', 'optics'))
+    'observed_lateral_speed_m_s', 'public_call', 'call_binding', 'optics'))
 RESULT_FIELDS = frozenset(('world_status', 'constraints_ok', 'object'))
 
 def observation(raw, step):
@@ -246,6 +247,11 @@ class IndependentGhost(EmbodiedGhost):
         return history[:3]
 
     def receive(self, body):
+        if self.pending and self.pending[2].get('intent')=='reach_speaker':
+            if speaker_effect(self.pending[2],body,'none_reported') is None:
+                return False
+            self.pending=None
+            return True
         if self.pending and self.pending[2].get('intent')=='step_effect':
             if step_effect(self.pending[2],body,'none_reported') is None:
                 return False
@@ -476,7 +482,8 @@ def accept(ghost, body, command):
         summary['head_orientation']=measured_gaze
     effect=(inspection_effect(command,body,receipt['intervention']) or
             endpoint_effect(command,body,receipt['intervention']) or
-            step_effect(command,body,receipt['intervention']))
+            step_effect(command,body,receipt['intervention']) or
+            speaker_effect(command,body,receipt['intervention']))
     if effect is not None:
         summary['intent_effect']=effect
     joint_readback=joint_sense_readback(command,body,receipt['intervention'])
@@ -802,7 +809,7 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                         if stop.is_set() or (folder/'STOP').exists():break
                         await port.send('intent',{k:v for k,v in command.items() if k not in {'learning_effect_goal','intent_handoff'}})
                         duration = presentation[2].get('duration',0.) if presentation else 0.
-                        deadline=min(75., max(18., float(duration)+6.))
+                        deadline=min(75., max(33. if command['intent']=='reach_speaker' else 18., float(duration)+6.))
                         if not rehearsal and command['intent']=='approach':
                             result=await receive_ongoing(port,app,brain,ghost,seen,command,deadline)
                         else:

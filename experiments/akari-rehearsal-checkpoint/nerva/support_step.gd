@@ -55,7 +55,7 @@ func reach_slack(side:String, feet:Vector3, root:Vector3, max_len:float)->float:
 	var hip:Vector3=whole.point(side+"UpperLeg")+(root-origin)
 	return max_len-(feet-hip).length()
 
-func start(goal:Dictionary,start_sample:Dictionary,valid_space:Callable)->void:
+func start(goal:Dictionary,start_sample:Dictionary,valid_space:Callable, observed_direction:=Vector3.ZERO, range_limit:=INF)->void:
 	if goal.get("count")!=1 or not goal.get("direction") in ["forward","back"]:return
 	if not on_floor(start_sample,"left") or not on_floor(start_sample,"right") or motor.swing_side!="":
 		reason="initial_support_not_verified"
@@ -64,6 +64,9 @@ func start(goal:Dictionary,start_sample:Dictionary,valid_space:Callable)->void:
 	origin=stage.avatar.global_position
 	root_position=origin
 	direction=frame.z*(1. if goal["direction"]=="forward" else -1.)
+	if observed_direction.length_squared()>.01:
+		direction=Vector3(observed_direction.x,0.,observed_direction.z).normalized()
+		frame=Basis(Vector3.UP,atan2(direction.x,direction.z))
 	var max_len:Dictionary={}
 	for side in SIDES:
 		var ankle:Vector3=whole.point(side+"Foot")
@@ -80,7 +83,7 @@ func start(goal:Dictionary,start_sample:Dictionary,valid_space:Callable)->void:
 	if not is_finite(limited) or limited<.30 or limited>1.30:
 		reason="unsupported_rig_scale"
 		return
-	var span:=clampf(.17*limited,.085,.145)
+	var span:=minf(clampf(.17*limited,.085,.145),range_limit)
 	release_height=clampf(.067*limited,.039,.062)
 	var best:=-INF
 	for support in SIDES:
