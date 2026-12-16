@@ -13,11 +13,20 @@ from unittest.mock import patch
 from akari_desk import Partner
 from nerva.conversation import Inbox
 from nerva import talk
-from run_akari_independent import IndependentGhost, daily_body_result, run
+from run_akari_independent import IndependentGhost, allows_desk_talk, daily_body_result, run
 from test_akari_independent import BrainDouble
 
 
 class DailyDeskBody(unittest.TestCase):
+    def test_text_can_share_observation_or_approach_but_not_a_safety_step(self):
+        for intent in ("inspect", "approach", "wait", "acknowledge"):
+            self.assertTrue(allows_desk_talk({"intent":intent}, {}))
+            self.assertFalse(allows_desk_talk({"intent":intent}, {"brain_context":{"priority":"human_safety"}}))
+        for intent in ("sleep", "drowsy", "protective_hold", "cart_watch", "cart_avoid", "yield", "unknown"):
+            self.assertFalse(allows_desk_talk({"intent":intent}, {}))
+        self.assertTrue(allows_desk_talk({"intent":"sleep"}, {}, unsolicited=False))
+        self.assertFalse(allows_desk_talk({"intent":"cart_watch"}, {}, unsolicited=False))
+
     def test_reject_unmatched_and_save_only_observed_results(self):
         with TemporaryDirectory() as tmp:
             ghost=IndependentGhost(Path(tmp)/"ghost.sqlite3")
@@ -77,11 +86,16 @@ class DailyDeskBody(unittest.TestCase):
             def initiate(self,input_waiting=lambda:False,*,defer=False):
                 # Fixture only: exercise the real Ghost decision without waiting
                 # for a human to pause at the live terminal.
+                assert self.ghost.last_scene is not None
                 self._partner_seen_at=self.ghost._event_wall-26_000
                 return super().initiate(input_waiting,defer=defer)
 
         def stationary(ghost,seen,at):
-            # Give the expression a free movement slot, not a scripted gesture.
+            # First result exercises the idle expression. The independent
+            # initiative must still reach Character during the next body goal.
+            if ghost.last_body is not None:
+                target=next(x for x in seen["visible"] if x["kind"]=="item")
+                return {"intent":"inspect","object":target["id"],"reason":"look_without_dropping_body_goal"}
             return {"intent":"wait","object":"","reason":"no_conflicting_body_goal"}
 
         with TemporaryDirectory() as tmp:
@@ -107,7 +121,8 @@ class DailyDeskBody(unittest.TestCase):
             with closing(ghost.memory):
                 result=ghost.memory.trend(None,"own_social_expression","daily_desk",ghost._wall)
                 self.assertIsNotNone(result)
-                self.assertEqual(result["count"],2)
+                self.assertEqual(result["count"],1)
+                self.assertEqual(ghost.last_body["verb"],"inspect")
                 displayed=ghost.memory.trend(None,"character_text","daily_desk",ghost._wall)
                 self.assertEqual(displayed["count"],2)
                 self.assertGreater(displayed["positive"],1.9)

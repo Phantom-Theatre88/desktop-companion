@@ -172,6 +172,14 @@ async def decide(ghost, brain, seen, previous, uid):
     finally:
         ghost.proposal=None
 
+def allows_desk_talk(command, seen, *, unsolicited=True):
+    """Replies can wait on safety; an initiative also respects rest."""
+    if (command["intent"] in {"protective_hold", "cart_avoid", "cart_watch", "yield"}
+            or seen.get("brain_context", {}).get("priority") == "human_safety"):
+        return False
+    return not unsolicited or command["intent"] in {"wait", "inspect", "approach", "acknowledge"}
+
+
 def accept(ghost, body, command):
     if (body.get('id') != command['id'] or body.get('step') != command['step'] or
         body.get('constraints_ok') is not True or not ghost.receive(body)):
@@ -360,14 +368,14 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                         presentation = None
                         unsolicited = None
                         first_meeting = False
-                        is_safe_talk=command['intent'] not in ('protective_hold','cart_avoid','cart_watch')
-                        if desk and not queued and command['intent'] in ('wait','inspect'):
-                            if meet_kim:
+                        is_safe_talk=allows_desk_talk(command, seen)
+                        if desk and not queued and is_safe_talk:
+                            if meet_kim and command['intent'] in ('wait','inspect'):
                                 unsolicited=desk.first_meeting(input_waiting,world=seen)
                                 first_meeting=unsolicited is not None
-                            if unsolicited is None and command['intent']=='wait' and not command['object']:
+                            if unsolicited is None:
                                 unsolicited=desk.initiate(input_waiting,defer=True)
-                        if desk and is_safe_talk and (queued or unsolicited):
+                        if desk and ((queued and allows_desk_talk(command, seen, unsolicited=False)) or unsolicited):
                             words=queued.pop(0)["text"] if queued else unsolicited[0]
                             act=desk.social.talk_intent(words,command['id']+'-talk',
                                                        origin='initiative' if unsolicited else 'reply')
