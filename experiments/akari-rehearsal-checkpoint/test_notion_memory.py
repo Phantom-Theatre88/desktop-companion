@@ -138,3 +138,30 @@ class TestNotionDesk(unittest.TestCase):
                                  .turn("舞台","前回の続き")["state"],"clarify")
             finally:
                 ghost.memory.close()
+
+    def test_ordinary_local_draft_is_completed_when_model_only_acknowledges_tool_step(self):
+        class LocalBrain:
+            ollama=True
+            def request(self, path, payload, timeout):
+                assert "17:30" in payload["prompt"]
+                words=("17:30に舞台袖に集合してください。" if '"draft_candidate"' in payload["prompt"] else "確認します。")
+                return {"content":json.dumps({"operation":None,
+                        "utterance":{"kind":"reply","text":words}},ensure_ascii=False)}
+        with TemporaryDirectory() as temp:
+            root=Path(temp)
+            content="集合時刻：17:30。集合場所：舞台袖。"
+            (root/"notice.txt").write_text(content,encoding="utf-8")
+            with Inbox(root) as box:
+                box.register("舞台",root,["notice.txt"])
+            ghost=RestartableGhost(root/"ghost.sqlite3",resume_elapsed=False)
+            try:
+                partner=Partner(root,LocalBrain(),ghost)
+                pending="notice.txtを根拠に集合の連絡文を作る。"
+                result=partner.turn("舞台",pending,draft_requested=True)
+                self.assertEqual(result["state"],"drafted")
+                self.assertIn("17:30に舞台袖に集合してください。",result["text"])
+                target=Path(result["text"].split("成果物：",1)[1].splitlines()[0])
+                self.assertIn(content,target.read_text(encoding="utf-8"))
+                self.assertEqual((root/"notice.txt").read_text(encoding="utf-8"),content)
+            finally:
+                ghost.memory.close()

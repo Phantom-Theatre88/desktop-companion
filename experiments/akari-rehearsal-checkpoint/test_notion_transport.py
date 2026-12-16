@@ -23,6 +23,30 @@ class NotionTransportTest(unittest.TestCase):
             with self.assertRaises(nm.MemoryUnavailable):
                 nm.notion_token(writing=True)
 
+    @patch.dict(nm.os.environ, {}, clear=True)
+    @patch.object(nm.sys, "platform", "darwin")
+    def test_transport_uses_existing_access_once_and_never_uses_security_cli(self):
+        from subprocess import TimeoutExpired
+        with patch.object(nm.subprocess, "run", side_effect=TimeoutExpired("helper", 4)) as cmd:
+            memory=nm.NotionMemory()
+            for _ in range(4):
+                with self.assertRaisesRegex(nm.MemoryUnavailable,"再入力は不要"):
+                    memory._credential(False)
+            self.assertEqual(cmd.call_count, 1)
+            self.assertNotIn("/usr/bin/security",cmd.call_args.args[0])
+
+    def test_keychain_denial_never_falls_back_or_retries(self):
+        from nerva.notion_keychain import copy_existing
+        from unittest.mock import Mock
+        api=Mock()
+        api.SecKeychainSetUserInteractionAllowed.return_value=1
+        self.assertEqual(copy_existing(b"user", b"service", api),(77,None))
+        api.SecKeychainFindGenericPassword.assert_not_called()
+        api.SecKeychainSetUserInteractionAllowed.return_value=0
+        api.SecKeychainFindGenericPassword.return_value=-25308
+        self.assertEqual(copy_existing(b"user", b"service", api),(77,None))
+        api.SecKeychainFindGenericPassword.assert_called_once()
+
     def test_appended_note_requires_a_separate_read_on_the_correct_page(self):
         class Transport(nm.NotionMemory):
             def __init__(self, parent):

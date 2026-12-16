@@ -7,6 +7,8 @@ import re
 import secrets
 import subprocess
 import sys
+from pathlib import Path
+from threading import Lock
 import urllib.error
 import urllib.request
 from uuid import UUID
@@ -41,29 +43,48 @@ def notion_token(*, writing=False):
     # A Keychain-only installation uses separate read and append credentials.
     token = (os.environ.get("AKARI_NOTION_WRITE_TOKEN", "") if writing else "").strip()
     token = token or os.environ.get("AKARI_NOTION_TOKEN", "").strip()
+    role = "追記用" if writing else "読取用"
     if not token and sys.platform == "darwin":
-        import pwd
         service = "net.akari.notion.write" if writing else "net.akari.notion.read"
+        # A fresh helper disables UI before calling Security.framework. It
+        # cannot grant access or prompt; never fall back to the security CLI.
         try:
-            got = subprocess.run(["/usr/bin/security", "find-generic-password",
-                                  "-a", pwd.getpwuid(os.getuid()).pw_name, "-s", service, "-w"],
-                                 capture_output=True, check=False, text=True, timeout=12)
-            if got.returncode == 0:
-                token = got.stdout.strip()
-        except (OSError, UnicodeError, KeyError, subprocess.TimeoutExpired):
-            pass
+            got = subprocess.run([sys.executable, "-I", str(Path(__file__).with_name("notion_keychain.py")), service],
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                 check=False, text=True, timeout=4)
+        except (OSError, UnicodeError, subprocess.TimeoutExpired):
+            raise MemoryUnavailable(f"Notion認証（{role}）を確認できません。再入力は不要です。") from None
+        if got.returncode == 0:
+            token = got.stdout.strip()
+        elif got.returncode != 44:
+            raise MemoryUnavailable(f"Notion認証（{role}）にはこのアプリの読取許可がありません。再入力は不要です。")
     if not re.fullmatch(r"[A-Za-z0-9_-]+", token):
-        role = "追記用" if writing else "読取用"
         raise MemoryUnavailable(f"このMacにAKARI専用のNotion認証（{role}）がありません。")
     return token
 
 
 class NotionMemory:
     def __init__(self):
+        self._auth_lock = Lock()
+        self._credentials = {}
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
 
+    def _credential(self, writing):
+        # A Partner owns one transport for its lifetime; both a credential and
+        # a denial are scoped to the process, never stored in project memory.
+        with self._auth_lock:
+            if writing not in self._credentials:
+                try:
+                    self._credentials[writing] = (notion_token(writing=writing), None)
+                except MemoryUnavailable as exc:
+                    self._credentials[writing] = (None, str(exc))
+            token, error = self._credentials[writing]
+        if error:
+            raise MemoryUnavailable(error)
+        return token
+
     def request(self, path, payload=None):
-        token = notion_token(writing=payload is not None)
+        token = self._credential(payload is not None)
         target = API + path
         req = urllib.request.Request(target,
             method="GET" if payload is None else "PATCH",

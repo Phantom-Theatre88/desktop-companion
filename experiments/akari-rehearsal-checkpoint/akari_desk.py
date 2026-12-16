@@ -338,13 +338,13 @@ class Partner:
             # An owner-requested resume and verified evidence grant a local
             # unadopted draft, not arbitrary operations. The Brain writes its
             # words in a separate pass if it failed to propose a draft action.
-            if (outcome=="partial" and previous_draft and remote and getattr(self.brain,"ollama",None)
+            if (outcome=="partial" and draft_requested and getattr(self.brain,"ollama",None)
                     and named_files and not (self.folder/"STOP").exists()
                     and all(not unresolved(r) for r in receipts)
                     and named_files=={r["file"] for r in receipts if "file" in r}):
                 on_step("thinking","下書き本文")
                 try:
-                    candidate=self.call({"draft_candidate":previous_draft,
+                    candidate=self.call({"draft_candidate":previous_draft or message,
                         "project_lock":lock,"verified_evidence":[prompt_receipt(r) for r in receipts]})
                 except (OSError,RuntimeError,ValueError,KeyError,TypeError):
                     candidate=None
@@ -352,9 +352,10 @@ class Partner:
                     words=candidate["reply"].strip()
                     if (words and not re.match(r"^(確認します|作成します|承知しました|了解しました|作成できません|情報が不足)",words)
                             and not candidate["file"] and not candidate["field"]):
-                        draft=("引継ぎからの下書き",words,{f:digests[f] for f in named_files})
+                        draft=("引継ぎからの下書き" if previous_draft else "依頼された下書き",
+                               words,{f:digests[f] for f in named_files})
                         outcome="drafted"
-                        reply="引継ぎと資料を確認し、未採用の下書きを保存しました。"
+                        reply="資料を確認し、未採用の下書きを保存しました。"
                 elif candidate and candidate["op"]=="ask" and candidate["reply"].strip():
                     outcome="clarify"
                     reply=candidate["reply"].strip()
