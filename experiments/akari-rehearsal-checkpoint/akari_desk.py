@@ -22,7 +22,7 @@ from nerva.workdesk import read_source, select
 from nerva.work_compare import find_field, clean, render
 from nerva.desk_ghost import DeskGhost
 from nerva.desk_exchange import decode as decode_exchange
-from nerva.explicit_evidence import named_snapshot
+from nerva.explicit_evidence import NEGATED, named_snapshot
 from nerva.desk_results import DDL as RESULTS_DDL, artifact_path, event_key, write_draft
 from nerva.notion_memory import MemoryUnavailable, NotionMemory, draft_handoff, latest_draft_handoff, latest_entry, fingerprint
 from ghost_clock import RestartableGhost
@@ -34,6 +34,8 @@ CREATE TABLE IF NOT EXISTS desk_turn(
 CREATE TABLE IF NOT EXISTS desk_handoff_delivery(
  checkpoint TEXT PRIMARY KEY, artifact TEXT NOT NULL,
  confirmed INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS desk_draft_source_scope(
+ project TEXT PRIMARY KEY, request TEXT NOT NULL, root TEXT NOT NULL, sources TEXT NOT NULL);
 """ + RESULTS_DDL
 MAX_STEPS=6
 RESUME_DRAFT=re.compile(r"前回の続き(?:を(?:進めて|お願い))?[。！!]*")
@@ -191,16 +193,24 @@ class Partner:
             previous_draft=None
             handoff_key=None
             handoff_pending=False
+            required_at_resume=None
             if draft_requested:
                 with db:
                     db.execute("INSERT INTO desk_draft_request VALUES (?,?) ON CONFLICT(project) DO UPDATE SET request=excluded.request",
                                (project,message))
+                    db.execute("INSERT INTO desk_draft_source_scope VALUES (?,?,?,?) ON CONFLICT(project) "
+                               "DO UPDATE SET request=excluded.request,root=excluded.root,sources=excluded.sources",
+                               (project,message,scope["root"],json.dumps(sorted(named_files),ensure_ascii=False)))
             elif not binding and RESUME_DRAFT.fullmatch(message):
                 last=db.execute("SELECT request FROM desk_draft_request WHERE project=?",(project,)).fetchone()
                 if last:
                     previous_draft=last[0]
                     draft_requested=True
                     named_files={name for name in files if name.casefold() in previous_draft.casefold()}
+                    remembered=db.execute("SELECT root,sources FROM desk_draft_source_scope WHERE project=? AND request=?",
+                                          (project,previous_draft)).fetchone()
+                    if remembered:
+                        required_at_resume=(remembered[0],set(json.loads(remembered[1])))
             last_note=db.execute("""SELECT text FROM desk_note WHERE project=? AND artifact=(
                 SELECT id FROM desk_artifact WHERE project=? ORDER BY rowid DESC LIMIT 1)
                 ORDER BY rowid DESC LIMIT 1""",(project,project)).fetchone()
@@ -262,6 +272,38 @@ class Partner:
                     return self.record(db,project,message,"登録したLOCKを確認できません。参照できるまで、この依頼の作業は行いません。","blocked",style)
                 digests[lockfile]=version
                 lock={"file":lockfile,"excerpt":body.strip(),"version":version[:12]}
+            if previous_draft is not None:
+                if required_at_resume is not None and required_at_resume[0]!=scope["root"]:
+                    return self.record(db,project,message,
+                        "前回と資料フォルダが変わりました。今の資料で再開してよいか教えてください。",
+                        "clarify",style)
+                required=required_at_resume[1] if required_at_resume is not None else named_files
+                revoked=required-set(files)
+                if revoked:
+                    names="、".join(clean(k) for k in sorted(revoked))
+                    return self.record(db,project,message,
+                        f"前回の根拠資料「{names}」は現在の許可範囲にありません。どの資料で再開するか教えてください。",
+                        "clarify",style)
+                if required and NEGATED.search(previous_draft):
+                    return self.record(db,project,message,
+                        "前回の指定に資料を読まない条件があります。何を根拠に再開するか教えてください。",
+                        "clarify",style)
+                unavailable=[]
+                for name in sorted(required):
+                    try:
+                        version,body=read_source(scope["root"],name)
+                        if not body.strip():raise ValueError("empty source")
+                        if name in digests and version!=digests[name]:
+                            return self.record(db,project,message,"参照資料が変わりました。結果は確定していません。",
+                                               "source_changed",style)
+                        digests[name]=version
+                    except (OSError,ValueError,UnicodeError):
+                        unavailable.append(name)
+                if unavailable:
+                    names="、".join(clean(k) for k in unavailable)
+                    return self.record(db,project,message,
+                        f"前回の根拠資料「{names}」を今は読み取れません。資料の場所か、代わりに使う資料を教えてください。",
+                        "clarify",style)
             # Bring explicitly requested material into the local Brain's view;
             # it still decides what to say and which next action to propose.
             requested_check=bool(DIRECT_CHECK.search(message) or (named_files and NAMED_QUESTION.search(message)))

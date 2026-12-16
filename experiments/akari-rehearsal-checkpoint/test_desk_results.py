@@ -1,4 +1,5 @@
 from pathlib import Path
+import json
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -82,6 +83,45 @@ class ResultsTest(unittest.TestCase):
                 self.assertEqual(result["state"],"drafted")
                 self.assertEqual(len(list((state/"成果物").glob("*.txt"))),1)
                 self.assertEqual((home/"進行.txt").read_text(),"集合：15時")
+            finally:
+                ghost.memory.close()
+
+    def test_resume_fails_closed_if_saved_scope_is_revoked_or_source_is_missing(self):
+        with TemporaryDirectory() as base:
+            root=Path(base)
+            state=root/"state"
+            a,b=root/"old.txt",root/"new.txt"
+            a.write_text("場所：舞台袖")
+            b.write_text("場所：搬入口")
+            with Inbox(state) as box:
+                box.register("舞台",root,[a.name,b.name])
+            ghost=RestartableGhost(state/"ghost.sqlite3",resume_elapsed=False)
+            try:
+                desk=Partner(state,BrainTransport([
+                    ("check",1,"場所",""),("check",2,"場所",""),
+                    ("draft",0,"集合","搬入口へ集合してください。")
+                ]),ghost)
+                result=desk.turn("舞台","old.txtとnew.txtを確認して集合連絡の下書きを作って。")
+                self.assertEqual(result["state"],"drafted")
+            finally:
+                ghost.memory.close()
+            ghost=RestartableGhost(state/"ghost.sqlite3",resume_elapsed=False)
+            try:
+                desk=Partner(state,BrainTransport([]),ghost)
+                with Inbox(state) as box:
+                    with box.db:box.db.execute("UPDATE project_scope SET files=? WHERE id=?", (json.dumps([a.name]),"舞台"))
+                revoked=desk.turn("舞台","前回の続き")
+                self.assertEqual(revoked["state"],"clarify")
+                self.assertIn("new.txt",revoked["text"])
+                self.assertIn("許可範囲",revoked["text"])
+                with Inbox(state) as box:
+                    with box.db:box.db.execute("UPDATE project_scope SET files=? WHERE id=?", (json.dumps([a.name,b.name]),"舞台"))
+                b.unlink()
+                missing=desk.turn("舞台","前回の続き")
+                self.assertEqual(missing["state"],"clarify")
+                self.assertIn("new.txt",missing["text"])
+                self.assertIn("読み取れません",missing["text"])
+                self.assertEqual(len(list((state/"成果物").glob("*.txt"))),1)
             finally:
                 ghost.memory.close()
 
