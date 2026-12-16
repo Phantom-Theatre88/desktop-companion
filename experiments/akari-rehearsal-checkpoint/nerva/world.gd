@@ -1735,17 +1735,23 @@ func _process(raw_dt:float) -> void:
 					daily_motion_key=sight_key
 					daily_motion_seq+=1
 					daily_motion_observed_at=timer
+					var current_delta:Variant=null
+					if target_seen:
+						var v:Vector3=objects[target]-avatar.position
+						current_delta=[snappedf(v.x,.01),snappedf(v.y,.01),snappedf(v.z,.01)]
 					write("motion_percept",{"step":step,"id":received.id,"seq":daily_motion_seq,
-						"target":target,"target_visible":target_seen,"route_clear":permitted_path,
+						"target":target,"target_visible":target_seen,"target_relative_m":current_delta,"route_clear":permitted_path,
 						"observed_s":timer,"is_moving":approach.moving,
 						"traveled_m":approach.body_position().z-approach.started_z,
 						"observed_prop":observed_prop})
 				var changed:Variant=read("daily_motion_revision")
 				if daily_motion_revision.is_empty() and changed is Dictionary and changed.get("id")==received.id and int(changed.get("step",-1))==step and int(changed.get("seq",-1))==daily_motion_seq and changed.get("action") in ["observe","withdraw"]:
-					daily_motion_revision={"action":changed.action,"applied_s":timer,"observed_s":daily_motion_observed_at,"seq":daily_motion_seq,"while_moving":approach.moving}
 					var chosen:=str(changed.get("observed_target",""))
-					if changed.action=="observe" and objects.has(chosen) and object_is_visible(chosen,true):
-						daily_motion_revision["observed_target"]=chosen
+					var currently_witnessed:bool=(chosen==ROOM_PROP and not observed_prop.is_empty()) or (objects.has(chosen) and object_is_visible(chosen,true))
+					if changed.action=="withdraw" or currently_witnessed:
+						daily_motion_revision={"action":changed.action,"applied_s":timer,"observed_s":daily_motion_observed_at,"seq":daily_motion_seq,"while_moving":approach.moving}
+						if changed.action=="observe":
+							daily_motion_revision["observed_target"]=chosen
 				if approach.moving and not permitted_path and daily_motion_revision.is_empty():
 					daily_motion_guard=true
 				if approach.moving and room_prop_blocks_path(true) and room_prop_blocked_at<0.:
@@ -1947,6 +1953,35 @@ func _process(raw_dt:float) -> void:
 		apply_constraints()
 		if speaker_goal!=null and speaker_goal.running():
 			speaker_goal.tick(dt,observed_speaker(target),step_space_is_observed_clear,motor_on and body_on)
+		if speaker_goal!=null:
+			var current_speaker:Dictionary=observed_speaker(target)
+			var speaker_seen:bool=not current_speaker.is_empty()
+			var speaker_signature:="speaker:%s"%str(speaker_seen)
+			if daily_motion_key!=speaker_signature and daily_motion_seq<12:
+				daily_motion_key=speaker_signature
+				daily_motion_seq+=1
+				daily_motion_observed_at=timer
+				var delta:Variant=null
+				if speaker_seen:
+					var now_delta:Vector3=current_speaker.position-avatar.global_position
+					delta=[snappedf(now_delta.x,.01),snappedf(now_delta.y,.01),snappedf(now_delta.z,.01)]
+				var walked:Vector3=avatar.global_position-speaker_goal.start
+				write("motion_percept",{"step":step,"id":received.id,"seq":daily_motion_seq,
+					"target":target,"target_visible":speaker_seen,"target_relative_m":delta,
+					"route_clear":false,"observed_s":timer,"is_moving":speaker_goal.transferring(),
+					"traveled_m":Vector2(walked.x,walked.z).length(),"observed_prop":room_prop_visual()})
+			if not speaker_seen and not daily_motion_revision.has("applied_s"):
+				daily_motion_guard=true
+			var speaker_vote:Variant=read("daily_motion_revision")
+			if daily_motion_revision.is_empty() and speaker_vote is Dictionary and speaker_vote.get("id")==received.id and int(speaker_vote.get("step",-1))==step and int(speaker_vote.get("seq",-1))==daily_motion_seq:
+				var semantic_choice:=str(speaker_vote.get("action",""))
+				var new_focus:=str(speaker_vote.get("observed_target",""))
+				var actually_visible:=not room_prop_visual().is_empty() if new_focus==ROOM_PROP else objects.has(new_focus) and object_is_visible(new_focus,true)
+				if semantic_choice=="withdraw" or (semantic_choice=="observe" and actually_visible):
+					daily_motion_revision={"action":semantic_choice,"applied_s":timer,
+						"observed_s":daily_motion_observed_at,"seq":daily_motion_seq,"while_moving":speaker_goal.transferring()}
+					if semantic_choice=="observe":daily_motion_revision["observed_target"]=new_focus
+					speaker_goal.request_stop()
 		if str(received.intent)=="step_effect":
 			if not motor_on or not body_on:step_guard_reason="body_off"
 			elif new_cart_notice() or room_prop_contacts_body():step_guard_reason="body_protection"

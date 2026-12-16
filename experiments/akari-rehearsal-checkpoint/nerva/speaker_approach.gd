@@ -27,6 +27,12 @@ var step_basis:=Basis.IDENTITY
 var clock:=0.
 var due:=0.
 var stop_reason:=""
+var voluntary_stop:=false
+
+func request_stop()->void:
+	# Never undo a completed protective stop. Finish the current support transfer
+	# through the same brake used for an interlock, without starting another step.
+	if running():voluntary_stop=true
 
 func _init(s:Node3D,w:RefCounted,m:RefCounted,id:String)->void:
 	actor=s
@@ -37,6 +43,9 @@ func _init(s:Node3D,w:RefCounted,m:RefCounted,id:String)->void:
 
 func running()->bool:
 	return status=="working"
+
+func transferring()->bool:
+	return current!=null and current.running()
 
 func tick(dt:float, observed:Dictionary, space:Callable, enabled:bool)->void:
 	if not running():return
@@ -52,8 +61,8 @@ func tick(dt:float, observed:Dictionary, space:Callable, enabled:bool)->void:
 		horizontal.y=0.
 		current_range=horizontal.length()
 		if initial_range<0.:initial_range=current_range
-	if not visible or elapsed>LIMIT:
-		stop_reason="speaker_lost" if not visible else "motion_deadline"
+	if not visible or elapsed>LIMIT or voluntary_stop:
+		stop_reason="speaker_lost" if not visible else ("motion_deadline" if elapsed>LIMIT else "purpose_revised_at_support")
 		if current==null:
 			status=stop_reason
 			return

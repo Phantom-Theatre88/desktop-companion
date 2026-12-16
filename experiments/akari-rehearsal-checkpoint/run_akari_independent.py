@@ -395,9 +395,12 @@ async def receive_ongoing(port, app, brain, ghost, seen, command, deadline):
                 or type(travel) not in (int,float) or not -1.<=travel<=2.):
             return
         target=next((o for o in seen['visible'] if o.get('id')==command['object']), None)
-        # A visibility bit confirms presence only; it cannot refresh old coordinates.
-        visible=[{'id':target['id'],'kind':target.get('kind','unknown'),
+        # Absence of new coordinates is not permission to carry the old ones forward.
+        visible=[{'id':target['id'],'kind':target.get('kind','unknown'),'visibility':'visible',
                   'route_observed':'clear' if event['route_clear'] else 'blocked'}] if target and event['target_visible'] else []
+        fresh=event.get('target_relative_m')
+        if visible and numbers(fresh,3,30.):
+            visible[0]['relative_m']=fresh
         prop=event.get('observed_prop')
         if isinstance(prop,dict) and prop.get('visibility')=='visible' and isinstance(prop.get('id'),str):
             visible+=observation({'visible':[prop]},command['step'])['visible']
@@ -406,7 +409,7 @@ async def receive_ongoing(port, app, brain, ghost, seen, command, deadline):
                 'recalled_observations':ghost.experience.relevant({**seen,'visible':visible}),
                 'prior_room_changes':ghost.room_history({**seen,'visible':visible}),
                 'motion_observation':{k:event[k] for k in ('target_visible','route_clear','is_moving','traveled_m','observed_s')}}
-        packet['motion_observation']['target_current_relative_m']=None
+        packet['motion_observation']['target_current_relative_m']=visible[0].get('relative_m') if target and event['target_visible'] and visible else None
         packet['motion_observation']['last_full_frame_relative_m_not_current']=target.get('relative_m') if target else None
         engine=brain.form_purpose if hasattr(brain,'form_purpose') else lambda data:propose(brain,data)
         task=asyncio.create_task(asyncio.to_thread(engine,packet))
@@ -440,7 +443,7 @@ async def receive_ongoing(port, app, brain, ghost, seen, command, deadline):
                 # Ghost protects the current intent unless the new evidence
                 # & its own state support the proposed change; no motor pose.
                 target_visible=any(o.get('id')==command['object'] for o in visible)
-                if idea and (not target_visible or not latest['route_clear']
+                if idea and (not target_visible or (command['intent']=='approach' and not latest['route_clear'])
                              or (idea.verb=='inspect' and idea.target!=command['object'] and ghost.runtime.curiosity>=.55)
                              or ghost.runtime.sleepiness>=.65):
                     action={'wait':'withdraw','inspect':'observe'}.get(idea.verb)
@@ -824,7 +827,7 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                         await port.send('intent',{k:v for k,v in command.items() if k not in {'learning_effect_goal','intent_handoff'}})
                         duration = presentation[2].get('duration',0.) if presentation else 0.
                         deadline=min(75., max(33. if command['intent']=='reach_speaker' else 18., float(duration)+6.))
-                        if not rehearsal and command['intent']=='approach':
+                        if not rehearsal and command['intent'] in ('approach','reach_speaker'):
                             result=await receive_ongoing(port,app,brain,ghost,seen,command,deadline)
                         else:
                             result=await port.incoming(app,'finish',lambda r:r.get('id')==command['id'],deadline=deadline)

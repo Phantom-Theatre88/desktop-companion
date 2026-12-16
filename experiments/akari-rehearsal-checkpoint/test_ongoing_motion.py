@@ -62,3 +62,15 @@ class OngoingMotion(unittest.IsolatedAsyncioTestCase):
         receipt=evidence(command,actual)
         self.assertIsNone(receipt["motion_revision"])
         self.assertIsNone(receipt["ghost"]["withdrawn_target"])
+
+    def test_look_request_without_current_target_is_not_credited(self):
+        command={"intent":"approach","object":"target"}
+        payload={"constraints_ok":True,"world_status":"path_interrupted",
+                 "daily_motion":{"guard":True,"revision":{"action":"observe","applied_s":1.1}}}
+        receipt=evidence(command,payload)
+        self.assertIsNone(receipt["motion_revision"])
+        self.assertNotEqual(receipt["ghost"]["choice"],"ghost_requested_observation_during_motion")
+        payload["daily_motion"]["revision"]["observed_target"]="new-observed-object"
+        self.assertEqual(evidence(command,payload)["ghost"]["choice"],
+                         "ghost_requested_observation_during_motion")
+

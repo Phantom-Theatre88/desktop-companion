@@ -133,7 +133,9 @@ def evidence(command, actual):
     witnessed_prop = mapping(prop.get("observed"))
     evidence_of_prop = {k:witnessed_prop[k] for k in ("id","relative_m","optics")
                        if k in witnessed_prop} if witnessed_prop.get("visibility")=="visible" else {}
-    applied = revision.get("action") in {"observe","withdraw"} and measured(revision.get("applied_s"),0,75) is not None
+    applied = (revision.get("action")=="withdraw" or
+               (revision.get("action")=="observe" and isinstance(revision.get("observed_target"),str)
+                and bool(revision["observed_target"]))) and measured(revision.get("applied_s"),0,75) is not None
 
     if status == "cart_reflex" or reflex.get("source") == "protective_reflex" or gaze.get("movement_source") == "protective_reflex":
         intervention = "protective_reflex"
@@ -173,9 +175,11 @@ def evidence(command, actual):
             choice = "changed_goal"
 
     if applied:
-        choice="ghost_withdrew_during_motion" if revision["action"]=="withdraw" else "ghost_observed_during_motion"
+        choice="ghost_withdrew_during_motion" if revision["action"]=="withdraw" else "ghost_requested_observation_during_motion"
         if revision["action"]=="withdraw":
             stopped=command.get("object")
+            if intervention!="none_reported" and revision.get("while_moving") is False:
+                choice="ghost_withdrew_after_protective_stop"
     if intervention != "none_reported":
         credit = "intervened"
     elif actual.get("constraints_ok") is not True:

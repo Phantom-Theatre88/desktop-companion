@@ -38,6 +38,12 @@ def propose(engine, packet):
     gap=observation_gap(packet) if ordinary else []
     if gap:
         frame["observed_mismatch"]=gap
+    changed=packet.get("motion_observation")
+    live_note=(
+        "You are reviewing an active intent, not starting a separate task. Use only the new live evidence for the present scene. "
+        "A past target position is not its current location. Decide whether the original purpose is still justified now. "
+        "Distinguish suspending it from inspecting a different currently observed target. Do not invent a reachable path. "
+        if isinstance(changed,dict) else "")
     prompt=(
         "<start_of_turn>user\n"
         "You are AKARI's local reasoning component. From present senses, Heart and past experience, "
@@ -49,7 +55,7 @@ def propose(engine, packet):
            "evidence is worth seeking. A deliberate pause is valid. Do not assume unseen objects or an open path. "
            "Purpose should state the concrete thing to clarify, or the reason to stop, not merely repeat the verb. "
            if ordinary else "")+
-        "Available purposes: "+options+
+        +live_note+"Available purposes: "+options+
         "Return JSON with verb, target (exact visible ID, empty for wait, sense_body, or a general change_view), and purpose. "
         "own_body_sense is firsthand body feedback; null means unknown, not absent. "
         "Do not give poses, joint values, steps or a route.\n"

@@ -54,6 +54,10 @@ class SpeakerNative(unittest.IsolatedAsyncioTestCase):
         e=await self.check({"id":"person-caller","xz":[.06,.94],"text_speaker":True,"until_s":4.8})
         self.assertEqual(e["reason"],"speaker_lost",e)
         self.assertNotEqual(e["state"],"achieved")
+        receipt=self.last_measured_receipt
+        self.assertGreaterEqual(receipt["motion_observations"],2)
+        self.assertEqual(receipt["intervention"],"safety_interlock")
+        self.assertEqual(receipt["credit"],"intervened")
 
     async def check(self,caller):
         actors=[{"id":"person-bystander","xz":[-.65,.76]},caller]
@@ -72,6 +76,7 @@ class SpeakerNative(unittest.IsolatedAsyncioTestCase):
                 out=accept(ghost,actual,command)
                 self.assertIs(ghost.last_body,out)
                 measured.append(out.get("intent_effect"))
+                self.last_measured_receipt=out["evidence"]
                 return out
             with (folder/"input.txt").open() as inp,patch("run_akari_independent.accept",collect):
                 self.assertEqual(await run(folder,os.environ["AKARI_TEST_GODOT"],True,1,Brain,
