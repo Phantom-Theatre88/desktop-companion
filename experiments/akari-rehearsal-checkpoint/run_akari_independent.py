@@ -106,6 +106,7 @@ def observation(raw, step):
         seen['free_body']={'heading':body['heading']}
     if isinstance(raw.get("scene_survey"),dict):
         seen["scene_awareness"]=scene_snapshot(seen,raw["scene_survey"])
+    if raw.get('ocular_actuation') is True:seen['ocular_actuation']=True
     return seen
 
 def observed_route(seen):
@@ -242,7 +243,7 @@ class IndependentGhost(EmbodiedGhost):
             return held('human_safety_hold')
         body=seen.get('own_body_sense') or {}
         decision,state=bind_own_intent(intent,seen['visible'],body.get('motor_available') is True,
-                                       continuation=seen.get('interrupted_goal'))
+                                       continuation=seen.get('interrupted_goal'),eye_ready=seen.get('ocular_actuation') is True)
         if decision is None:
             return held(state)
         if decision['intent']=='inspect':
@@ -417,7 +418,7 @@ async def decide(ghost, brain, seen, previous, uid, *, body_request=None):
     elif hasattr(brain,'form_purpose'):
         engine=brain.form_purpose
     elif 'room_heading' in seen:
-        engine=lambda data:formulate_own_intent(brain,data)
+        engine=lambda data:formulate_own_intent(brain,data,natural=seen.get('ocular_actuation') is True)
     else:
         engine=lambda data:propose(brain,data)
     ghost.proposal=await asyncio.to_thread(engine,packet)

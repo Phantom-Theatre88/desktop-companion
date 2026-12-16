@@ -18,7 +18,7 @@ def gaze_readback(command, actual, intervention):
     """Send measured neck orientation, not a guessed eye fixation."""
     from math import pi, remainder
     target=command.get("object")
-    if (command.get("intent")!="inspect" or not target or actual.get("object")!=target
+    if (command.get("intent")!="inspect" or command.get("gaze_mode")=="ocular" or not target or actual.get("object")!=target
             or actual.get("id")!=command.get("id") or actual.get("step")!=command.get("step")
             or actual.get("constraints_ok") is not True or intervention!="none_reported"
             or actual.get("world_status") not in {"observed","not_aligned"}):
@@ -44,6 +44,27 @@ def inspection_effect(command, actual, intervention):
     if intervention!="none_reported":
         return {**result,"state":"blocked","reason":intervention}
     status=actual.get("world_status")
+    if command.get("gaze_mode")=="ocular":
+        raw=mapping(actual.get("ocular_readback"))
+        eyes={}
+        for key in ("leftEye","rightEye"):
+            row=mapping(raw.get(key))
+            error=measured(row.get("error_rad"),0,3.142)
+            turned=measured(row.get("deflection_rad"),0,.36)
+            if error is None or turned is None:
+                return {**result,"state":"unconfirmed","reason":"missing_eye_measurement"}
+            eyes[key]={"error_rad":error,"deflection_rad":turned}
+        result["eyes"]=eyes
+        if status=="occluded":
+            return {**result,"state":"not_achieved","reason":"target_occluded"}
+        if status=="not_aligned" or any(row["error_rad"]>=.09 for row in eyes.values()):
+            return {**result,"state":"not_achieved","reason":"ocular_range" if
+                    any(row["deflection_rad"]>=.345 for row in eyes.values()) else "view_not_aligned"}
+        relative=mapping(actual.get("inspection_view")).get("relative_m")
+        if status!="observed" or not isinstance(relative,list) or len(relative)!=3 or any(
+                type(x) not in (int,float) or not isfinite(x) or abs(x)>100 for x in relative):
+            return {**result,"state":"unconfirmed","reason":"missing_sensory_evidence"}
+        return {**result,"state":"achieved","observed_relative_m":[round(x,4) for x in relative]}
     if status=="occluded":
         return {**result,"state":"not_achieved","reason":"target_occluded"}
     if status=="not_aligned":

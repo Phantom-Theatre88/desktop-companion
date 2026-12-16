@@ -1327,6 +1327,33 @@ func restored_room_head_forward()->Vector3:
 	var rotated:=rig.get_bone_global_pose(indices["head"]).basis.get_rotation_quaternion()
 	return (rig.global_basis*((rotated*rest_world.inverse())*Vector3.BACK)).normalized()
 
+# A measured ray goal, not a gaze clip or a choice of what to investigate.
+func apply_ocular_target(point:Vector3, weight:float)->Dictionary:
+	var base:Vector3=(rig.global_basis.inverse()*restored_room_head_forward()).normalized()
+	var report:Dictionary={}
+	var mean_origin:=Vector3.ZERO
+	var mean_ray:=Vector3.ZERO
+	for key in ["leftEye","rightEye"]:
+		var idx:int=indices[key]
+		var parent:int=rig.get_bone_parent(idx)
+		var parent_rotation:=rig.get_bone_global_pose(parent).basis.get_rotation_quaternion()
+		var origin:Vector3=rig.to_global(p(key))
+		var aim:Vector3=(rig.global_basis.inverse()*(point-origin)).normalized()
+		var sweep:=Quaternion(base,aim)
+		var angle:float=base.angle_to(aim)
+		var amount:float=weight*minf(1.,.35/maxf(.00001,angle))
+		var motion:=Quaternion.IDENTITY.slerp(sweep,amount)
+		var rest:Quaternion=parent_rotation*neutral[key]
+		rig.set_bone_pose_rotation(idx,parent_rotation.inverse()*motion*rest)
+		var actual:=rig.get_bone_global_pose(idx).basis.get_rotation_quaternion()
+		var obtained:Vector3=(actual*rest.inverse())*base
+		report[key]={"error_rad":obtained.angle_to(aim),"deflection_rad":obtained.angle_to(base)}
+		mean_origin+=origin
+		mean_ray+=rig.global_basis*obtained
+	report["origin"]=mean_origin*.5
+	report["ray"]=mean_ray.normalized()
+	return report
+
 func object_is_visible(key:String,mid_motion:=false)->bool:
 	if os_free:return free_visitor_visible if key=="visitor" else key in [DETAIL_ITEM,"障害物"]
 	if autonomous_layout:
@@ -1721,6 +1748,8 @@ func _process(raw_dt:float) -> void:
 					last_visible_view.append(str(percept.id))
 		if os_free:payload["free_body"]={"heading":avatar.rotation.y}
 		if autonomous_layout:payload["room_mobility"]={"heading":avatar.rotation.y}
+		if restored_room and indices.has("leftEye") and indices.has("rightEye"):
+			payload["ocular_actuation"]=true
 		if autonomous_layout:
 			whole.restore_retained_support()
 			payload["own_body_sense"]=own_body_sense()
@@ -1980,6 +2009,8 @@ func _process(raw_dt:float) -> void:
 			info.text+="\n進路変化：人が通路に入った → NERVAが接地して停止"
 		var path_visible:bool=objects.has(target) and object_is_visible(target,timer>.28) and witness.get("effect")!="shared_space_interrupted"
 		var available:bool=cart_seen if tracking else (encounter_sample.get("visible",false) if look_target=="visitor" and action=="respond" else path_visible)
+		var ocular:bool=restored_room!=null and str(received.get("gaze_mode",""))=="ocular" and available and motor_on and body_on and indices.has("leftEye") and indices.has("rightEye")
+		var ocular_sample:Dictionary={}
 		var requested:=0.
 		if available:
 			var v:Vector3=objects[look_target]-(rig.to_global(p("head")) if tracking else avatar.position)
@@ -1992,6 +2023,9 @@ func _process(raw_dt:float) -> void:
 		if not available and revision.is_empty() and received.has("sound_attention_rad"):
 			requested=float(received.sound_attention_rad)
 		if not motor_on or not body_on:
+			requested=0.
+			pitch=0.
+		if ocular:
 			requested=0.
 			pitch=0.
 		convergence_yaw=requested
@@ -2179,6 +2213,8 @@ func _process(raw_dt:float) -> void:
 				rotate_from_neutral("rightEye",eye_pitch-.025*attention*rise,aim_eye*.24,0.)
 				rotate_from_neutral("head",nod-.33*pitch*quality-.06*attention*rise,aim_head*.28,.04*openness*rise)
 			rig.set_bone_pose_rotation(indices["chest"],chest_before*Quaternion(Vector3.RIGHT,-.094*openness*follow))
+		if ocular and not new_cart_notice():
+			ocular_sample=apply_ocular_target(objects[look_target],1.-exp(-16.*timer))
 		advance_withdrawal(dt)
 		if attempting_free and free_motor.phase!=0:
 			free_motor.update(dt,motor_on and body_on,free_clearance)
@@ -2389,6 +2425,14 @@ func _process(raw_dt:float) -> void:
 				else:
 					var ray:Vector3=current_room_view.position-eye
 					status="observed" if forward.angle_to(ray)<.18 else "not_aligned"
+			if str(received.get("gaze_mode",""))=="ocular":
+				status="not_aligned"
+				if not ocular_sample.is_empty():
+					current_room_view=restored_room.see(ocular_sample.origin,ocular_sample.ray).get(target,{})
+					if current_room_view.is_empty():status="occluded"
+					elif float(ocular_sample.leftEye.error_rad)<.09 and float(ocular_sample.rightEye.error_rad)<.09:status="observed"
+					ocular_sample.erase("origin")
+					ocular_sample.erase("ray")
 			if str(received.intent)=="acknowledge" and status=="observed":
 				status="acknowledged" if peak_pitch>.08 else "not_aligned"
 			var fact_receipts:Array=[]
@@ -2539,7 +2583,7 @@ func _process(raw_dt:float) -> void:
 				"endpoint_result":endpoint_result,"hand_contact_samples":hand_contact_samples.values(),"physical_hand_sample":physical_hand_sample(),
 				"finish_physics_frame":Engine.get_physics_frames(),"step_readback":step_readback,
 				"joint_sense_result":joint_sense_result if motor_on and body_on else {},
-				"viewpoint":viewpoint, "whole_sample":whole_sample if motor_on and body_on else {}, "body_sample":body_sample if motor_on and body_on else {},"inspection_view":inspection_view,"inspected_optics":optical_features(target) if status=="observed" and str(received.intent)=="inspect" else {},
+				"viewpoint":viewpoint, "whole_sample":whole_sample if motor_on and body_on else {}, "body_sample":body_sample if motor_on and body_on else {},"inspection_view":inspection_view,"ocular_readback":ocular_sample,"inspected_optics":optical_features(target) if status=="observed" and str(received.intent)=="inspect" else {},
 				"inspected_detail":("marks_in_range" if approach.detail_at(objects[DETAIL_ITEM]) else "marks_out_of_range") if autonomous_layout and target==DETAIL_ITEM and status=="observed" and str(received.intent)=="inspect" else null,
 				"observed_indicator":("lit" if free_lit else "dark") if os_free and target==DETAIL_ITEM and status=="observed" and str(received.intent)=="inspect" else null,
 				"head_yaw":yaw,"first_yaw":first_yaw,"peak_yaw":peak_yaw,"peak_pitch":peak_pitch,"requested_yaw":requested,

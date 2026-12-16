@@ -160,6 +160,49 @@ class HandoffTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("private previous request",prompt)
         self.assertNotIn("old translation",prompt)
 
+    def test_eyes_never_turn_into_head_motion_or_claim_unmeasured_sight(self):
+        from nerva.outcome_evidence import inspection_effect, gaze_readback
+        intent=OwnIntent("I want to see a surface.","I will move my eyes to surface-3")
+        visible=self.room(0)["visible"]
+        self.assertEqual(bind(intent,visible,True),(None,"method_not_supported"))
+        action,state=bind(intent,visible,True,eye_ready=True)
+        self.assertEqual((action["gaze_mode"],action["object"],state),("ocular","surface-3","dispatched"))
+        command={**action,"id":"eyes","step":0}
+        frame={"id":"eyes","step":0,"object":"surface-3","constraints_ok":True,
+               "world_status":"not_aligned","head_yaw":0.,"requested_yaw":0.}
+        self.assertIsNone(gaze_readback(command,frame,"none_reported"))
+        self.assertEqual(inspection_effect(command,frame,"none_reported")["state"],"unconfirmed")
+        frame["ocular_readback"]={"leftEye":{"error_rad":.25,"deflection_rad":.35},
+                                  "rightEye":{"error_rad":.23,"deflection_rad":.35}}
+        effect=inspection_effect(command,frame,"none_reported")
+        self.assertEqual((effect["state"],effect["reason"]),("not_achieved","ocular_range"))
+        self.assertEqual(effect["eyes"]["leftEye"]["deflection_rad"],.35)
+
+    @unittest.skipUnless(__import__("os").environ.get("AKARI_TEST_GODOT")
+                         and (Path(__file__).parent/"room"/"room.glb").is_file(),
+                         "requires local Godot and the private room fixture")
+    async def test_original_room_does_not_replace_fixation_with_head_turn(self):
+        import os
+        from run_akari_independent import run
+        from test_akari_independent import BrainDouble
+        class Aim(BrainDouble):
+            calls=[]
+            outcome=None
+            def form_purpose(self,packet):
+                previous=packet.get("previous_body")
+                if previous is None:
+                    target=next(x["id"] for x in packet["visible"] if x["id"]=="surface-3")
+                    return OwnIntent("See the observed surface.","I will move my eyes to "+target)
+                type(self).outcome=previous.get("intent_effect")
+                return OwnIntent("Consider the result","Wait")
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(await run(Path(d),os.environ["AKARI_TEST_GODOT"],True,2,Aim,original_room=True),2)
+        effect=Aim.outcome
+        print("OCULAR_RETURN",effect,flush=True)
+        self.assertEqual(effect["target"],"surface-3")
+        self.assertGreater(effect["eyes"]["leftEye"]["deflection_rad"],.01)
+        self.assertIn(effect["state"],("achieved","not_achieved"))
+
     def test_literal_orientation_keeps_target_and_never_substitutes(self):
         brain=lambda m: OwnIntent("I want to look.",m)
         visible=self.room(0)["visible"]

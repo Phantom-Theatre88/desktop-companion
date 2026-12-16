@@ -110,7 +110,7 @@ def _decode(raw, *, embodied=False):
         return OwnIntent(None,None,False)
 
 
-def formulate(engine, packet):
+def formulate(engine, packet, *, natural=False):
     instruction=(
         "You are AKARI in your room. No one has asked you to do anything. From what you actually sense now, "
         "your own feelings, and what you have experienced, decide what you want and what you would actually do, "
@@ -130,6 +130,11 @@ def formulate(engine, packet):
         "An absent current_speaker_ref means you cannot see that person now; never substitute another person. "
         "If you independently decide to resume approaching a reobserved person, name their exact current_speaker_ref in the method."
     )
+    if natural:
+        # Independent thought describes an intended action, never a motor packet.
+        start=instruction.index("If your entire method")
+        finish=instruction.index("An observation of kind surface")
+        instruction=instruction[:start]+instruction[finish:]
     keys=("place","visible","heart","recalled_observations","prior_room_changes",
           "object_recognition","view_history","previous_body","own_body_sense","estimated_support",
           "people_observation","current_scene_evidence","interrupted_goal")
@@ -157,7 +162,7 @@ def formulate(engine, packet):
             json.dumps(evidence,ensure_ascii=False,allow_nan=False)+
             "<end_of_turn>\n<start_of_turn>model\n")
     try:
-        r=engine.request("/completion",{"prompt":prompt,"grammar":EMBODIED_GRAMMAR,
+        r=engine.request("/completion",{"prompt":prompt,"grammar":GRAMMAR if natural else EMBODIED_GRAMMAR,
             "n_predict":195,"temperature":.3,"cache_prompt":True},timeout=30)
         return _decode(json.loads(r["content"]),embodied=True)
     except (ValueError,TypeError,KeyError):
@@ -198,7 +203,7 @@ def formulate_body_request(engine, packet, request):
         return OwnIntent(intent.purpose,intent.method,intent.valid,request,"request_condition_unverified")
     return OwnIntent(intent.purpose,intent.method,intent.valid,request)
 
-def bind(intent, visible, body_ready, *, continuation=None):
+def bind(intent, visible, body_ready, *, continuation=None, eye_ready=False):
     """Only encode equivalent full phrases. Compound/unknown methods stay unbound.
 
     These are existing device operations, not a list of choices for the Brain.
@@ -236,6 +241,7 @@ def bind(intent, visible, body_ready, *, continuation=None):
     body_part=None
     endpoint=None
     step_goal=None
+    gaze_mode=None
     if re.fullmatch(r"(?:move|explore|act|investigate|observe|look|動く|探索する|観察する)",m,re.IGNORECASE):
         return None,"effect_unspecified"
     if re.fullmatch(r"(?:wait|pause|remain still|stay still|stay where I am)",m,re.IGNORECASE):
@@ -277,6 +283,14 @@ def bind(intent, visible, body_ready, *, continuation=None):
         action="step_effect"
     elif re.fullmatch(r"(?:change (?:(?:my|your|the) )?viewpoint|look from a different position|move to get a different view)",m,re.IGNORECASE):
         action="change_view"
+    elif (eye_ready and (match := re.fullmatch(
+            r"(?i:(?:move|direct|turn|shift) (?:my|your) (?:eyes|gaze) (?:to|toward|towards|at)|look with (?:my|your) eyes at) (?:the )?([A-Za-z0-9_-]{1,100})",m))):
+        target=match[1]
+        if not any(item.get("id")==target and item.get("visibility")=="visible" for item in visible):
+            return None,"target_not_observed"
+        if not body_ready:return None,"body_not_available"
+        action="inspect"
+        gaze_mode="ocular"
     elif match := re.fullmatch(
             r"(?i:turn (?:my|your) head (?:toward(?:s)?|to look at)) ([A-Za-z0-9_-]{1,100})",m):
         # Literal head orientation towards the observed target is the
@@ -299,4 +313,5 @@ def bind(intent, visible, body_ready, *, continuation=None):
     if body_part is not None:decision["body_sense_part"]=body_part
     if endpoint is not None:decision["endpoint_effect"]=endpoint
     if step_goal is not None:decision["step_goal"]=step_goal
+    if gaze_mode is not None:decision["gaze_mode"]=gaze_mode
     return decision,"dispatched"
