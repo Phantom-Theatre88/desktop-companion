@@ -40,3 +40,22 @@ static func observe(stage:Node3D, side:String, key:String, marker:MeshInstance3D
 	sample["force_n"]=null
 	return sample
 
+
+## Exact line/box intersection for the measured fingertip proxy. Reject a
+## crossed thin obstacle even when both endpoints lie outside it.
+static func crosses_box(box:MeshInstance3D,before:Vector3,after:Vector3)->bool:
+	var ext:Vector3=(box.mesh as BoxMesh).size*.5
+	var a:=box.to_local(before)
+	var d:=box.to_local(after)-a
+	var lo:=0.
+	var hi:=1.
+	for j in range(3):
+		if absf(d[j])<.0000001:
+			if a[j]<-ext[j] or a[j]>ext[j]:return false
+			continue
+		var t0:float=(-ext[j]-a[j])/d[j]
+		var t1:float=(ext[j]-a[j])/d[j]
+		lo=maxf(lo,minf(t0,t1))
+		hi=minf(hi,maxf(t0,t1))
+		if lo>hi:return false
+	return true

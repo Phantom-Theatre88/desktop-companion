@@ -269,14 +269,26 @@ func endpoint_motion(goal:Dictionary,intensity:float)->Dictionary:
 		return {"state":"unavailable"}
 	var i:int=actor.indices.get(part,-1)
 	if i<0 or not surface_ready:return {"state":"unavailable"}
-	var inv:=joint_inventory()
 	var frame:Basis=actor.avatar.global_basis
 	var local:Variant=toe_tip(part,i) if part.ends_with("Toes") else Vector3.ZERO
 	if not local is Vector3:return {"state":"unavailable"}
 	var origin:=landmark(i,local)
 	var reference:Vector3=dirs[direction]
 	var distance:=.004 if part.ends_with("Toes") else .012
-	var target:=reference*distance
+	var sample:=_bounded_endpoint_jog(part,i,origin,frame,reference*distance,intensity)
+	if sample.get("state")!="measured":return sample
+	var after:=landmark(i,local)
+	if part.ends_with("Toes"):
+		var ground:=floor_below(after)
+		if ground.has("position") and after.y<float(ground.position.y)-.001:
+			finish_probe()
+			return {"state":"guarded"}
+	var delta:=frame.inverse()*(after-origin)
+	return {"state":"measured","delta_m":[delta.x,delta.y,delta.z],
+		"rotation_delta":sample.get("joint_rotation_delta",{})}
+
+func _bounded_endpoint_jog(part:String,i:int,origin:Vector3,frame:Basis,target:Vector3,intensity:float)->Dictionary:
+	var inv:=joint_inventory()
 	var channels:Array=[]
 	var columns:Array[Vector3]=[]
 	var cursor:int=i if part.ends_with("Toes") else actor.rig.get_bone_parent(i)
@@ -315,15 +327,57 @@ func endpoint_motion(goal:Dictionary,intensity:float)->Dictionary:
 	var sample:=jog(offsets)
 	if sample.is_empty():return {"state":"unavailable"}
 	if sample.get("intervened",true):return {"state":"guarded"}
-	var after:=landmark(i,local)
-	if part.ends_with("Toes"):
-		var ground:=floor_below(after)
-		if ground.has("position") and after.y<float(ground.position.y)-.001:
+	sample["state"]="measured"
+	return sample
+
+const HandSurface=preload("res://nerva/hand_contact.gd")
+
+## Small fixed-stance reach. This is a measured motor primitive, not a decision,
+## a grasp, or a promise of whole-arm obstacle avoidance.
+func approach_hand_surface(side:String,object_key:String,marker:MeshInstance3D,intensity:float,boxes:Array=[])->Dictionary:
+	finish_probe()
+	if side not in ["left","right"] or not surface_ready or not is_finite(intensity) or intensity<0. or intensity>1.:
+		return {"state":"unavailable"}
+	var tip:Variant=HandSurface.fingertip(actor,side)
+	if marker==null or not tip is Vector3:return {"state":"unavailable"}
+	var sample:=HandSurface.surface_sample(marker,tip)
+	if sample.is_empty():return {"state":"unavailable"}
+	var before:=float(sample.gap_m)
+	if before<0.:return {"state":"guarded"}
+	if before<=HandSurface.TOLERANCE:
+		return {"state":"near_surface","object":object_key,"gap_before_m":before,"gap_after_m":before}
+	var extent:Vector3=(marker.mesh as BoxMesh).size*.5
+	var nearest:=marker.to_global(marker.to_local(tip).clamp(-extent,extent))
+	var frame:Basis=actor.avatar.global_basis
+	# Do not aim inside the target; keep a positive margin at the measured tip.
+	var target:Vector3=frame.inverse()*(nearest-tip).limit_length(minf(.035,before-.002))
+	var index:int=actor.indices.get(side+"IndexDistal",-1)
+	if index<0:return {"state":"unavailable"}
+	var result:=_bounded_endpoint_jog(side+"Hand",index,tip,frame,target,intensity)
+	if result.get("state")!="measured":return result
+	var after:Variant=HandSurface.fingertip(actor,side)
+	if not after is Vector3:
+		finish_probe()
+		return {"state":"unavailable"}
+	var witness:=HandSurface.surface_sample(marker,after)
+	if witness.is_empty():
+		finish_probe()
+		return {"state":"unavailable"}
+	if float(witness.gap_m)<0. or HandSurface.crosses_box(marker,tip,after):
+		finish_probe()
+		return {"state":"guarded"}
+	for node in boxes:
+		if not node is MeshInstance3D or not node.mesh is BoxMesh or not node.is_visible_in_tree():continue
+		var rigid:=HandSurface.surface_sample(node,tip)
+		if rigid.is_empty() or HandSurface.crosses_box(node,tip,after):
 			finish_probe()
 			return {"state":"guarded"}
-	var delta:=frame.inverse()*(after-origin)
-	return {"state":"measured","delta_m":[delta.x,delta.y,delta.z],
-		"rotation_delta":sample.get("joint_rotation_delta",{})}
+	var gap:=float(witness.gap_m)
+	if gap>=before:
+		finish_probe()
+		return {"state":"no_progress","object":object_key,"gap_before_m":before,"gap_after_m":before}
+	return {"state":"near_surface" if gap<=HandSurface.TOLERANCE else "gap_reduced",
+		"object":object_key,"gap_before_m":before,"gap_after_m":gap}
 
 func sense_joint(part:String,intensity:float)->Dictionary:
 	if not is_finite(intensity) or intensity<0. or intensity>1.:return {"state":"unavailable"}
