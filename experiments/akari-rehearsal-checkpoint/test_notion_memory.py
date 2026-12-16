@@ -139,6 +139,70 @@ class TestNotionDesk(unittest.TestCase):
             finally:
                 ghost.memory.close()
 
+    def test_draft_rejects_asking_permission_again(self):
+        from akari_desk import draft_has_body
+        self.assertFalse(draft_has_body("notice.txtの本文からスタッフの集合連絡文を作ろうか？"))
+        self.assertTrue(draft_has_body("17:30に舞台袖に集合してください。"))
+
+    def test_scoped_resume_creates_artifact_and_verified_handoff_without_source_data(self):
+        self.exercise_scoped_handoff(fail_readback=False)
+
+    def test_uncertain_handoff_is_not_sent_twice_after_restart(self):
+        self.exercise_scoped_handoff(fail_readback=True)
+
+    def exercise_scoped_handoff(self, *, fail_readback):
+        from nerva.notion_memory import draft_handoff
+        from unittest.mock import patch
+        class LocalBrain:
+            ollama=True
+            def request(self, path, payload, timeout):
+                return {"content":json.dumps({"operation":{"kind":"draft","file":0,
+                    "field":"集合連絡","content":"17:30に舞台袖に集合してください。"},
+                    "utterance":{"kind":"silent","text":""}},ensure_ascii=False)}
+        with TemporaryDirectory() as temp:
+            root=Path(temp)
+            source="集合時刻：17:30。集合場所：舞台袖。"
+            (root/"notice.txt").write_text(source,encoding="utf-8")
+            transport=NotionDouble()
+            binding=(LOCK,"制作LOCK",NOTES)
+            transport.remember(binding,draft_handoff("notice.txtを根拠に集合連絡文を作る。"))
+            class LostConfirmation(NotionDouble):
+                def request(self,path,payload=None):
+                    if path.startswith("blocks/") and payload is None:
+                        raise MemoryUnavailable("readback lost")
+                    return super().request(path,payload)
+            original_lock=transport.pages[LOCK]
+            with Inbox(root) as box:
+                box.register("舞台",root,["notice.txt"])
+                box.bind_notion("舞台",*binding)
+            if fail_readback:
+                unreliable=LostConfirmation()
+                unreliable.pages=transport.pages
+                transport=unreliable
+            def turn():
+                ghost=RestartableGhost(root/"ghost.sqlite3",resume_elapsed=False)
+                try:
+                    return Partner(root,LocalBrain(),ghost,transport).turn("舞台","前回の続き")
+                finally:
+                    ghost.memory.close()
+            with patch.dict("os.environ",{"AKARI_NOTION_HANDOFF_PAGE":NOTES}):
+                result=turn()
+                self.assertEqual(result["state"],"handoff_unconfirmed" if fail_readback else "drafted")
+                path=Path(result["text"].split("成果物：",1)[1].splitlines()[0])
+                self.assertIn("17:30",path.read_text(encoding="utf-8"))
+                self.assertEqual((root/"notice.txt").read_text(),source)
+                self.assertEqual(transport.pages[LOCK],original_lock)
+                self.assertIn("次：Kimの確認待ち",transport.pages[NOTES])
+                self.assertNotIn("17:30",transport.pages[NOTES])
+                self.assertNotIn(str(root),transport.pages[NOTES])
+                if fail_readback:
+                    # A stale read cannot safely tell whether the earlier append was stored.
+                    transport.pages[NOTES]=transport.pages[NOTES].rsplit("\n\n",1)[0]
+                turn()
+            writes=[path for path, payload in transport.calls if payload]
+            self.assertEqual(writes[-1:], [f"blocks/{NOTES}/children"])
+            self.assertEqual(len(writes),1 if fail_readback else 2)
+
     def test_ordinary_local_draft_is_completed_when_model_only_acknowledges_tool_step(self):
         class LocalBrain:
             ollama=True

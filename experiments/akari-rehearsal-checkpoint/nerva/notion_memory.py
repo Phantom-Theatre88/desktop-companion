@@ -168,11 +168,14 @@ def draft_handoff(text):
     return RESUME_DRAFT_PREFIX+value
 
 
+def latest_entry(work_notes):
+    return re.split(r"\n[ \t]*\n",work_notes.strip())[-1].strip()
+
+
 def latest_draft_handoff(work_notes):
     # Only the newest paragraph and the explicit draft marker can define a
     # continuation. Narrative notes never turn into commands.
-    blocks=re.split(r"\n[ \t]*\n",work_notes.strip())
-    latest=_SAVED_NOTE.sub("",blocks[-1].strip(),count=1)
+    latest=_SAVED_NOTE.sub("",latest_entry(work_notes),count=1)
     if not latest.startswith(RESUME_DRAFT_PREFIX):
         return None
     task=latest[len(RESUME_DRAFT_PREFIX):].strip()
