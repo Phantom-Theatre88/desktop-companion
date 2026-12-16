@@ -508,3 +508,108 @@ func step_probe(origins:Dictionary, start:Vector3, frame:Basis, elapsed:float)->
 		var toe_pos:=frame.inverse()*(sites[1]-start)
 		row[side]={"gaps":gaps,"ankle":[pos.x,pos.y,pos.z],"toe":[toe_pos.x,toe_pos.y,toe_pos.z]}
 	return row
+
+## Calibrates two measured landmarks together. Targets are physical endpoints,
+## not a stored posture, a route, a behavior choice, or evidence of a grasp.
+func jog_finger_pair(pads:Node3D, destinations:Dictionary, boxes:Array=[])->Dictionary:
+	finish_probe()
+	if not surface_ready or not is_instance_valid(pads) or pads.stage!=actor or pads.side not in ["left","right"]:
+		return {"state":"unavailable"}
+	var points:Dictionary=pads.positions()
+	if points.size()!=2:return {"state":"unavailable"}
+	var fingers:=["thumb","index"]
+	var residuals:Array[Vector3]=[]
+	var before:=0.
+	for digit in fingers:
+		var goal:Variant=destinations.get(digit)
+		if not goal is Vector3 or not goal.is_finite():return {"state":"unavailable"}
+		var delta:Vector3=goal-points[digit]
+		before+=delta.length_squared()
+		residuals.append(delta.limit_length(.018))
+	var channels:Array=[]
+	var columns:Array=[]
+	var inv:=joint_inventory()
+	for key in inv:
+		if not str(key).begins_with(pads.side):continue
+		var index:int=actor.indices[key]
+		var roots:=[int(actor.indices.get(pads.side+"ThumbDistal",-1)),int(actor.indices.get(pads.side+"IndexDistal",-1))]
+		var affects:=[false,false]
+		for k in 2:
+			var cursor:int=roots[k]
+			while cursor>=0:
+				if cursor==index:
+					affects[k]=true
+					break
+				cursor=actor.rig.get_bone_parent(cursor)
+		if not affects[0] and not affects[1]:continue
+		# Sample the actual rig response, including finger proxy offsets and
+		# the rig's coupled constraints; rotating a distal bone alone need
+		# not move the tip proxy.
+		for component in inv[key].size():
+			var axis_probe:Array=[]
+			axis_probe.resize(inv[key].size())
+			axis_probe.fill(0.)
+			axis_probe[component]=.016
+			var sample:=jog({key:axis_probe})
+			var plus:Dictionary=pads.positions()
+			finish_probe()
+			axis_probe[component]=-.016
+			var other:=jog({key:axis_probe})
+			var minus:Dictionary=pads.positions()
+			finish_probe()
+			var gradient:Array[Vector3]=[Vector3.ZERO,Vector3.ZERO]
+			for k in 2:
+				var digit:String=fingers[k]
+				if plus.size()==2 and minus.size()==2 and not sample.get("intervened",true) and not other.get("intervened",true):
+					gradient[k]=(plus[digit]-minus[digit])/.032
+			channels.append(key)
+			columns.append(gradient)
+	if columns.is_empty():return {"state":"unavailable"}
+	var values:Array[float]=[]
+	values.resize(columns.size())
+	values.fill(0.)
+	var r0:=residuals[0]
+	var r1:=residuals[1]
+	var damping:=.00006
+	for _pass in 100:
+		for j in columns.size():
+			var c0:Vector3=columns[j][0]
+			var c1:Vector3=columns[j][1]
+			var gradient:=c0.dot(r0)+c1.dot(r1)-damping*values[j]
+			var next:=clampf(values[j]+gradient/(c0.length_squared()+c1.length_squared()+damping),-LIMIT,LIMIT)
+			var step:=next-values[j]
+			values[j]=next
+			r0-=c0*step
+			r1-=c1*step
+	var offsets:Dictionary={}
+	for j in channels.size():
+		var key:String=channels[j]
+		if not offsets.has(key):offsets[key]=[]
+		offsets[key].append(values[j])
+	var motion:=jog(offsets)
+	if motion.get("intervened",true):return {"state":"guarded"}
+	var applied:Dictionary=pads.positions()
+	if applied.size()!=2:
+		finish_probe()
+		return {"state":"unavailable"}
+	var after:=0.
+	var report:Dictionary={}
+	for digit in fingers:
+		var a:Vector3=points[digit]
+		var b:Vector3=applied[digit]
+		var goal:Vector3=destinations[digit]
+		for node in boxes:
+			if not node is MeshInstance3D or not node.mesh is BoxMesh or not node.is_visible_in_tree():continue
+			if HandSurface.surface_sample(node,a).is_empty() or HandSurface.crosses_box(node,a,b):
+				finish_probe()
+				return {"state":"guarded"}
+		var remaining:=b.distance_to(goal)
+		if remaining>a.distance_to(goal)+.0001:
+			finish_probe()
+			return {"state":"no_progress"}
+		after+=remaining*remaining
+		report[digit]={"before_m":a.distance_to(goal),"after_m":remaining}
+	if after>=before-.000000001:
+		finish_probe()
+		return {"state":"no_progress"}
+	return {"state":"measured","endpoints":report,"rotation_delta":motion.joint_rotation_delta}
