@@ -26,6 +26,9 @@ SCHEMAS={
 
 
 def schema_for(grammar):
+    if grammar and 'scene-awareness-contract' in grammar:
+        ref={"anyOf":[{"type":"null"},TEXT]}
+        return _object(visible=ref,unknown=ref)
     if grammar and 'direct-body-translation-contract' in grammar:
         return _object(translation={"anyOf":[{"type":"null"},TEXT]})
     if grammar and 'open-intent-contract' in grammar:
@@ -96,6 +99,17 @@ class OllamaLocal:
         schema=_object(operation={"anyOf":[{"type":"null"},_object(kind={"enum":["find","check","compare","draft"]},
                          file=FILE,field=TEXT,content=TEXT)]},
                        utterance=_object(kind={"enum":["reply","ask","silent"]},text=TEXT)) if obj.get("desk_exchange") is True else schema_for(obj.get("grammar"))
+        if obj.get("scene_refs") is not None and "scene-awareness-contract" in (obj.get("grammar") or ""):
+            refs=obj["scene_refs"]
+            if type(refs) is not dict or set(refs)!={"visible","unknown"}:
+                raise ValueError("invalid scene reference sets")
+            fields={}
+            for key,values in refs.items():
+                if (type(values) is not list or len(values)>20
+                        or any(type(v) is not str or not re.fullmatch(r"[A-Za-z_0-9]{1,32}",v) for v in values)):
+                    raise ValueError("invalid scene evidence reference")
+                fields[key]={"enum":[None]+values}
+            schema=_object(**fields)
         prompt=obj["prompt"].removeprefix("<start_of_turn>user\n").removesuffix("<end_of_turn>\n<start_of_turn>model\n")
         result=self._json("/api/generate",{"model":MODEL,"prompt":prompt,
             "stream":False,"format":schema,"keep_alive":"2m","options":options},timeout)

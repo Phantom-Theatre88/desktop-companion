@@ -19,6 +19,7 @@ from brain_thought_local import BrainEngine
 from brain_boundary import expression_style
 from nerva.conversation import Inbox
 from akari_desk import Partner, handle_input, DESK_CONTEXT_TOKENS
+from nerva.scene_awareness import snapshot as scene_snapshot, read_scene
 from nerva.notion_memory import MemoryUnavailable
 from nerva import talk as nerva_talk
 from ghost_core import SemanticEvent, HeartSnapshot
@@ -85,6 +86,8 @@ def observation(raw, step):
     body=raw.get('free_body')
     if isinstance(body,dict) and type(body.get('heading')) in (int,float) and math.isfinite(body['heading']):
         seen['free_body']={'heading':body['heading']}
+    if isinstance(raw.get("scene_survey"),dict):
+        seen["scene_awareness"]=scene_snapshot(seen,raw["scene_survey"])
     return seen
 
 def observed_route(seen):
@@ -336,6 +339,11 @@ async def decide(ghost, brain, seen, previous, uid, *, body_request=None):
                    'object_recognition':seen.get('object_notices',[]),
                    'taught_object_candidates':ghost.object_words.candidates(seen),
                    'current_focus': ghost.focus.object if ghost.focus else None}}
+    if "scene_awareness" in seen and seen["scene_awareness"]["sampled_floor"]:
+        # Physical facts go through an evidence-only read before planning.
+        # This neither chooses a movement nor equates a visible sample with a route.
+        evidence=await asyncio.to_thread(read_scene,brain,seen["scene_awareness"])
+        context["autonomous_observation"]["current_scene_evidence"]=evidence
     if body_request is not None:
         context['addressed']=True
     memo = await asyncio.to_thread(brain.review,seen,context,{})
