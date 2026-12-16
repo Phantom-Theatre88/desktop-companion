@@ -2,7 +2,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from akari_desk import Partner, RestartableGhost
+from akari_desk import Partner, RestartableGhost, requests_new_local_draft, remove_draft_status_line
 from nerva.conversation import Inbox
 from test_akari_desk import BrainTransport
 
@@ -55,6 +55,33 @@ class ResultsTest(unittest.TestCase):
                 self.assertIn("原案.txtと変更.txtで新しい搬入案を作って",brain.prompts[0])
                 self.assertIn("作り直しますか",brain.prompts[0])
                 self.assertEqual(len(list((config/"成果物").glob("*.txt"))),2)
+            finally:
+                ghost.memory.close()
+
+    def test_plain_request_can_finish_a_new_draft_without_a_command_prefix(self):
+        self.assertTrue(requests_new_local_draft("資料を読み、集合連絡の下書きを作って。"))
+        self.assertTrue(requests_new_local_draft("作業用の文案をまとめてください。"))
+        self.assertEqual(remove_draft_status_line("集合連絡の下書きを作成しました。15時に集合してください。"),"15時に集合してください。")
+        self.assertEqual(remove_draft_status_line("集合連絡の下書きを作成しました。"),"")
+        self.assertFalse(requests_new_local_draft("資料が揃っていたら文案を作って。"))
+        for text in ("下書きを作れる？","下書きを作らないで","「下書きを作って」と書いてある",
+                     "下書きを作って。ただし保存しないで","資料を確認して。"):
+            self.assertFalse(requests_new_local_draft(text),text)
+        with TemporaryDirectory() as base:
+            home=Path(base)
+            state=home/"state"
+            (home/"進行.txt").write_text("集合：15時",encoding="utf-8")
+            with Inbox(state) as box:
+                box.register("舞台",home,["進行.txt"])
+            ghost=RestartableGhost(state/"ghost.sqlite3",resume_elapsed=False)
+            try:
+                desk=Partner(state,BrainTransport([
+                    ("check",1,"集合",""),("draft",0,"集合連絡","15時に集合してください。")
+                ]),ghost)
+                result=desk.turn("舞台","進行.txtを読んで集合連絡の下書きを作って。")
+                self.assertEqual(result["state"],"drafted")
+                self.assertEqual(len(list((state/"成果物").glob("*.txt"))),1)
+                self.assertEqual((home/"進行.txt").read_text(),"集合：15時")
             finally:
                 ghost.memory.close()
 

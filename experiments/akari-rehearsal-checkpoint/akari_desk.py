@@ -63,11 +63,31 @@ AKARI_CHARACTER=(
     "kim_invited_first_meeting はKimが初対面を望んだという明示入力。今の気分から、自分の言葉で一言だけ話していい。"
 )
 
-def draft_has_body(text):
+def remove_draft_status_line(text):
+    """A description of drafting is not part of the document addressed to readers."""
     text=text.strip()
+    front, separator, tail=text.partition("。")
+    if (separator and re.search(r"(?:下書き|文案|草稿|草案)を(?:作成|保存|用意)しました$",front)
+            and not any(c in front for c in (chr(10),"：",":"))):
+        return tail.strip()
+    return text
+
+
+def draft_has_body(text):
+    text=remove_draft_status_line(text)
     if not text or re.match(r"^(確認します|作成します|承知しました|了解しました|作成できません|情報が不足)",text):
         return False
     return not re.search(r"(?:作[りろ]ましょうか|作ろうか|作成しましょうか|作成してもよ[いろ]|作っても[いよ]い)[？?。！!]*$",text)
+
+
+def requests_new_local_draft(message):
+    """Recognize an explicit request for a new offline draft, never send or edit."""
+    text=message.strip()
+    # A bare read/check, a hypothetical, quoted instruction, or a negative
+    # instruction is not authority to create even an unpublished artifact.
+    if re.search(r"[「」『』“”?？]|(?:しない|せず|不要|だけでいい|保存なし|作らない|書かない|たら|なら|場合|とき|れば|仮に|作れる|可能)",text):
+        return False
+    return bool(re.search(r"(?:下書き|文案|草稿|たたき台|草案)を\s*(?:作って(?:ください)?|作成して(?:ください)?|書いて(?:ください)?|まとめて(?:ください)?|お願いします)[。！!]*$",text))
 
 
 class Partner:
@@ -157,6 +177,7 @@ class Partner:
             binding=inbox.notion_binding(project)
         if not scope:
             raise ValueError("未登録のプロジェクトです")
+        draft_requested=draft_requested or requests_new_local_draft(message)
         self._partner_seen_at=self.social.contact()
         files=json.loads(scope["files"])
         named_files={name for name in files if name.casefold() in message.casefold()}
@@ -304,7 +325,7 @@ class Partner:
                         reply="根拠がそろっていないため、改訂案を保存していません。"
                     else:
                         outcome="drafted"
-                        draft=(field,msg,{f:digests[f] for f in confirmed})
+                        draft=(field,remove_draft_status_line(msg),{f:digests[f] for f in confirmed})
                         reply="根拠を確認し、改訂案を作成しました。原本は変更していません。"
                     break
                 if op in ("answer","ask"):
@@ -385,7 +406,7 @@ class Partner:
                 except (OSError,RuntimeError,ValueError,KeyError,TypeError):
                     candidate=None
                 if candidate and candidate["op"]=="answer":
-                    words=candidate["reply"].strip()
+                    words=remove_draft_status_line(candidate["reply"])
                     if (draft_has_body(words)
                             and not candidate["file"] and not candidate["field"]):
                         draft=("引継ぎからの下書き" if previous_draft else "依頼された下書き",
