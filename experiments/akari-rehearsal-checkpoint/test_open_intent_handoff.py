@@ -191,7 +191,9 @@ class HandoffTest(unittest.IsolatedAsyncioTestCase):
             seen_history=None
             views=[]
             floor_scenes=[]
+            appraisals=[]
             def form_purpose(self,packet):
+                type(self).appraisals.append((packet["felt_surface_appraisal"],packet["heart"]))
                 type(self).floor_scenes.append(packet.get("current_scene_evidence",{}))
                 type(self).views.append({x["id"]:x.get("visual_offset_rad") for x in packet["visible"]})
                 previous=packet.get("previous_body")
@@ -225,6 +227,12 @@ class HandoffTest(unittest.IsolatedAsyncioTestCase):
         print("OCULAR_VIEW_CHANGE",before,after,flush=True)
         self.assertGreater(before-after,.15,
                            "next Brain observation should put the same surface closer to the actual gaze")
+        first_appraisal,first_heart=Aim.appraisals[0]
+        self.assertTrue(first_appraisal)
+        self.assertEqual({x["appraisal"] for x in first_appraisal},{"newly_noticed"})
+        self.assertGreater(first_heart["curiosity"],.65)
+        self.assertNotIn("newly_noticed",{x["appraisal"] for x in Aim.appraisals[1][0]})
+        print("LIVE_SURFACE_APPRAISAL",first_appraisal,first_heart["curiosity"],flush=True)
         initial=Aim.floor_scenes[0]
         states={cell["state"] for cell in initial["sampled_floor"]}
         print("ORIGINAL_FLOOR_SIGHT", sorted(states), flush=True)

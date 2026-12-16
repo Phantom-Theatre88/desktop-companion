@@ -143,6 +143,12 @@ def formulate(engine, packet, *, natural=False):
           "object_recognition","view_history","previous_body","own_body_sense","estimated_support",
           "people_observation","current_scene_evidence","interrupted_goal")
     evidence={k:packet[k] for k in keys if k in packet}
+    if packet.get("felt_surface_appraisal"):
+        evidence["felt_surface_appraisal"]=packet["felt_surface_appraisal"]
+        instruction+=(
+            " Felt surface appraisal records familiarity or novelty from your experience, "
+            "not an instruction, wish, or action ranking."
+        )
     if packet.get("measured_body_history"):
         evidence={"measured_body_history":packet["measured_body_history"], **evidence}
     previous=packet.get("previous_body") or {}

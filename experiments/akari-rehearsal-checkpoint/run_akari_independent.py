@@ -39,7 +39,7 @@ from body_learning import BodyLearning, numbers
 from nerva.whole_body import WholeBody, AXES, stance_state
 from object_words import ObjectWords, lesson_input
 from outcome_evidence import evidence as outcome_evidence, for_ghost, gaze_readback, joint_sense_readback, inspection_effect, endpoint_effect
-from object_attunement import ObjectAttunement
+from object_attunement import ObjectAttunement, SurfaceAppraisal
 from motor_practice import MotorPractice
 from free_practice import FreePractice, FreeCadence
 from cart_practice import CartPractice
@@ -137,6 +137,7 @@ class IndependentGhost(EmbodiedGhost):
         self.whole=WholeBody(self.memory.db)
         self.learn_body=True
         self.object_attunement=ObjectAttunement(self.memory.db)
+        self.surface_appraisal=SurfaceAppraisal(self.memory.db)
         self.last_scene=None
         self.scene_tracks=SceneTracks()
         self.interrupted_goal=None
@@ -370,6 +371,7 @@ class IndependentGhost(EmbodiedGhost):
 async def decide(ghost, brain, seen, previous, uid, *, body_request=None):
     # Perceptual experience belongs to AKARI, not the rehearsal flag.
     seen['object_notices']=ghost.object_attunement.look(seen,ghost.runtime)
+    surface_appraisal=ghost.surface_appraisal.look(seen,ghost.runtime)
     seen['view_history']=ghost.views.current(seen)
     context = {'kind': 'autonomous_observation', 'path': observed_route(seen),
                'autonomous_observation': {
@@ -385,6 +387,7 @@ async def decide(ghost, brain, seen, previous, uid, *, body_request=None):
                    'prior_room_changes':ghost.room_history(seen),
                    'previous_route_observed_clear_now':route_reobserved(previous or {},seen),
                    'object_recognition':seen.get('object_notices',[]),
+                   'felt_surface_appraisal':surface_appraisal,
                    'taught_object_candidates':ghost.object_words.candidates(seen),
                    'current_focus': ghost.focus.object if ghost.focus else None}}
     # Reconsider a physically verified interruption with current observation
@@ -585,6 +588,8 @@ def accept(ghost, body, command):
             speaker_effect(command,body,receipt['intervention']))
     if effect is not None:
         summary['intent_effect']=effect
+        if ghost.surface_appraisal.confirm(ghost.last_scene or {},command,effect,receipt['intervention']):
+            summary['surface_inspection_remembered']=True
     if command.get("intent")=="reach_speaker" and effect:
         if (effect.get("state")=="blocked" and effect.get("reason")=="speaker_lost"
                 and receipt.get("intervention")=="safety_interlock"
