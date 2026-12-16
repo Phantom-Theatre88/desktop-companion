@@ -1,0 +1,91 @@
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from run_akari_independent import IndependentGhost, accept, decide, observation
+from nerva.ollama_local import schema_for
+from nerva.open_intent import GRAMMAR, OwnIntent, bind
+
+
+class Brain:
+    priority="continue_task"
+    def review(self,*_args):
+        return {"priority":self.priority,"summary":"guard only"}
+    def __init__(self, method):
+        self.method=method
+        self.calls=[]
+    def request(self, path, data, timeout):
+        self.calls.append(data)
+        return {"content":json.dumps({"purpose":"To understand my room.", "method":self.method})}
+
+
+class HandoffTest(unittest.IsolatedAsyncioTestCase):
+    def room(self, n, *, active=True):
+        return observation({"visible":[{"id":"surface-3","visibility":"visible","kind":"item",
+                            "meaning_unknown":True,"distance":.8,"brightness":.8}],
+                            "room_mobility":{"heading":0}, "own_body_sense":{"motor_available":active,
+                                "left_hand_relative_to_shoulder_m":[0,0,0],
+                                "left_forearm_relative_angles_rad":[0,0,0],"pelvis_local_m":[0,0,0]}},n)
+
+    async def test_unbound_plan_not_replaced_or_learned_as_observation(self):
+        with tempfile.TemporaryDirectory() as d:
+            ghost=IndependentGhost(Path(d)/"ghost.sqlite3")
+            brain=Brain("I will sit on surface-3 and look around")
+            first=await decide(ghost,brain,self.room(0),None,"first")
+            self.assertEqual(len(brain.calls),1)
+            self.assertNotIn("Available purposes",brain.calls[0]["prompt"])
+            self.assertEqual(first["choice_source"],"nerva_handoff")
+            self.assertEqual(first["object"],"")
+            frame={"id":"first","step":0,"object":"","constraints_ok":True,"world_status":"idle"}
+            receipt=accept(ghost,frame,first)
+            self.assertIsNone(receipt["verb"])
+            self.assertEqual(receipt["world_status"],"method_not_supported")
+            self.assertEqual(receipt["intent_handoff"]["method"],brain.method)
+            self.assertFalse(receipt["intent_handoff"]["issued_body_intent"])
+            self.assertEqual(ghost.last_body,receipt)
+            self.assertIsNone(ghost.focus)
+            brain.method="change my viewpoint"
+            next_command=await decide(ghost,brain,self.room(1),receipt,"second")
+            self.assertEqual(len(brain.calls),2)
+            self.assertIn("method_not_supported",brain.calls[-1]["prompt"])
+            self.assertEqual(next_command["intent"],"change_view")
+            self.assertEqual(next_command["object"],"")
+            next_receipt=accept(ghost,{"id":"second","step":1,"object":"","constraints_ok":True,
+                                      "world_status":"viewpoint_unavailable"},next_command)
+            self.assertEqual(next_receipt["viewpoint"]["status"],"no_confirmed_position_change")
+            self.assertEqual(next_receipt["intent_handoff"]["character_frame"],"viewpoint_unavailable")
+            ghost.memory.close()
+
+    async def test_voluntary_pause_not_overridden_by_curiosity(self):
+        with tempfile.TemporaryDirectory() as d:
+            ghost=IndependentGhost(Path(d)/"ghost.sqlite3")
+            command=await decide(ghost,Brain("I will remain still"),self.room(0),None,"choose-pause")
+            self.assertEqual(command["intent"],"wait")
+            self.assertEqual(command["intent_handoff"]["state"],"dispatched")
+            self.assertEqual(command["choice_source"],"brain_ghost")
+            self.assertIsNone(ghost.focus)
+            ghost.memory.close()
+
+    async def test_human_safety_prevents_new_body_intent(self):
+        class Guarded(Brain):
+            priority="human_safety"
+        with tempfile.TemporaryDirectory() as d:
+            ghost=IndependentGhost(Path(d)/"ghost.sqlite3")
+            command=await decide(ghost,Guarded("change my viewpoint"),self.room(0),None,"held")
+            self.assertEqual(command["intent"],"wait")
+            self.assertEqual(command["intent_handoff"]["state"],"human_safety_hold")
+            ghost.memory.close()
+
+    def test_does_not_guess_target_or_body_readiness(self):
+        method=lambda s: OwnIntent("I want to know.",s)
+        visible=self.room(0)["visible"]
+        self.assertEqual(bind(method("inspect surface-3"),visible,True)[0]["object"],"surface-3")
+        self.assertEqual(bind(method("inspect surface-6"),visible,True),(None,"target_not_observed"))
+        self.assertEqual(bind(method("move to get a different view"),visible,False),(None,"body_not_available"))
+        for text in ("don't inspect surface-3","inspect surface-3 after sitting", "listen to the wind"):
+            self.assertEqual(bind(method(text),visible,True),(None,"method_not_supported"))
+        self.assertEqual(bind(OwnIntent("rest",None),visible,True),(None,"no_method_chosen"))
+        self.assertEqual(bind(method("move"),visible,True),(None,"effect_unspecified"))
+        self.assertIn("No action was attempted.",method("move").receipt("effect_unspecified")["limitation"])
+        self.assertNotIn("enum",schema_for(GRAMMAR)["properties"]["method"])

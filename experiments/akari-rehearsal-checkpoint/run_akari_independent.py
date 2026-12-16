@@ -28,6 +28,7 @@ from embodied_ghost import EmbodiedGhost
 from ghost_clock import wall_ms
 from ghost_goals import Focus
 from self_direction import propose, validate, UNAVAILABLE
+from nerva.open_intent import OwnIntent, bind as bind_own_intent, formulate as formulate_own_intent
 from independent_experience import ExperienceIndex
 from view_memory import ViewMemory
 from body_learning import BodyLearning, numbers
@@ -124,6 +125,8 @@ class IndependentGhost(EmbodiedGhost):
         # Existing Heart, relationship, recovery and safety remain in charge.
         original_focus=self.focus
         d=super().pick(seen, at)
+        if isinstance(self.proposal,OwnIntent):
+            return self.handoff(seen,at,d,original_focus)
         if d['intent'] in {'sleep','drowsy','protective_hold','cart_avoid','cart_watch'}:
             return {**d, 'choice_source':'ghost_internal_priority'}
         memory=self.last_body or {}
@@ -194,6 +197,33 @@ class IndependentGhost(EmbodiedGhost):
                         'reason':'self_formulated_purpose_accepted_by_ghost','choice_source':'brain_ghost'}
         return {**d, 'choice_source':'ghost','brain_proposal_rejected':rejection or 'ghost_preference'}
 
+
+    def handoff(self, seen, at, guard, original_focus):
+        intent=self.proposal
+        def held(state):
+            self.focus=None
+            # A neutral transport frame keeps Godot's observations flowing.
+            # Not an AKARI-chosen wait; the receipt keeps the attempted method.
+            return {'intent':'wait','object':'','choice_source':'nerva_handoff',
+                    'purpose':intent.purpose or '', 'intent_handoff':intent.receipt(state)}
+        if guard['intent'] in {'sleep','drowsy','protective_hold','cart_avoid','cart_watch'}:
+            return {**guard,'choice_source':'ghost_internal_priority',
+                    'intent_handoff':intent.receipt('guard_intervened')}
+        if seen['brain_context']['priority']=='human_safety':
+            return held('human_safety_hold')
+        body=seen.get('own_body_sense') or {}
+        decision,state=bind_own_intent(intent,seen['visible'],body.get('motor_available') is True)
+        if decision is None:
+            return held(state)
+        if decision['intent']=='inspect':
+            target=decision['object']
+            if at<self.deferred.get(target,0):
+                return held('target_temporarily_unavailable')
+            self.focus=(original_focus if original_focus and original_focus.object==target
+                        and original_focus.room==seen['place'] else Focus(target,at,'inspect',seen['place']))
+        else:
+            self.focus=None
+        return {**decision,'choice_source':'brain_ghost','intent_handoff':intent.receipt(state)}
 
     def room_history(self, seen):
         """Match experienced changes to current observations without relabeling them."""
@@ -299,7 +329,12 @@ async def decide(ghost, brain, seen, previous, uid):
         packet['body_sense_limits']={'floor_contact':None,'load_or_pressure':None}
         packet['estimated_support']=seen.get('whole_support')
         packet['whole_body_experience_count']=ghost.whole.count()
-    engine=brain.form_purpose if hasattr(brain,'form_purpose') else lambda packet:propose(brain,packet)
+    if hasattr(brain,'form_purpose'):
+        engine=brain.form_purpose
+    elif 'room_heading' in seen:
+        engine=lambda data:formulate_own_intent(brain,data)
+    else:
+        engine=lambda data:propose(brain,data)
     ghost.proposal=await asyncio.to_thread(engine,packet)
     try:
         answer=ghost.dispatch(seen,max(wall_ms(),ghost._event_wall),uid)
@@ -408,7 +443,8 @@ def accept(ghost, body, command):
         # observation must still show it before NERVA is told to look.
         ghost.focus=Focus(change['observed_target'],at,'inspect',(ghost.last_scene or {}).get('place','akari-room'))
     observation_state=None
-    if ghost.last_scene is not None and receipt['intervention']=='none_reported':
+    if (ghost.last_scene is not None and receipt['intervention']=='none_reported'
+            and command.get('choice_source')!='nerva_handoff'):
         observation_state=ghost.views.observe(ghost.last_scene,command,feedback,at)
         ghost.object_words.inspect(ghost.last_scene,command,feedback,at)
         ghost.experience.remember(ghost.last_scene,command,feedback,at)
@@ -443,6 +479,12 @@ def accept(ghost, body, command):
         summary['observed_detail']=feedback['inspected_detail']
     summary.update(place=(ghost.last_scene or {}).get('place','akari-room'),verb=command['intent'],purpose=command.get('purpose',''),
                    choice_source=command.get('choice_source','ghost'))
+    if 'intent_handoff' in command:
+        handoff=command['intent_handoff']
+        summary['intent_handoff']={**handoff,'character_frame':summary['world_status'],
+            'issued_body_intent':handoff['state']=='dispatched' and command['intent']!='wait'}
+        if command.get('choice_source')=='nerva_handoff':
+            summary.update(world_status=handoff['state'],verb=None)
     with ghost.memory.db as db:
         db.execute("INSERT OR REPLACE INTO independent_outcome VALUES (1,?)",
                    (json.dumps(summary,ensure_ascii=False),))
@@ -687,7 +729,7 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                                 _, packet, media, _ = presentation
                                 command = {**command,'speech':[packet],'speech_media':media}
                         if stop.is_set() or (folder/'STOP').exists():break
-                        await port.send('intent',{k:v for k,v in command.items() if k!='learning_effect_goal'})
+                        await port.send('intent',{k:v for k,v in command.items() if k not in {'learning_effect_goal','intent_handoff'}})
                         duration = presentation[2].get('duration',0.) if presentation else 0.
                         deadline=min(75., max(18., float(duration)+6.))
                         if not rehearsal and command['intent']=='approach':
@@ -764,11 +806,12 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                         await port.send('ack', ack)
                         step += 1
                         dump(folder/'status.json', {'state':'running','run':token,'verified_results':step,
-                             'last_intent':command['intent'],'last_result':previous['world_status'],
+                             'last_intent':previous['verb'],'last_result':previous['world_status'],
+                             'intent_handoff':previous.get('intent_handoff'),
                              'purpose':command.get('purpose'),'choice_source':command.get('choice_source'),
                              'outcome_evidence':previous['evidence'],
                              'daily_body_expressed':body_expressed,'motor_learning':previous.get('motor_learning')})
-                        print(f'{step} | {seen["place"]} | Ghost: {command["intent"]} | NERVA: {previous["world_status"]}'
+                        print(f'{step} | {seen["place"]} | AKARI: {previous["verb"] or "未実行"} | NERVA: {previous["world_status"]}'
                               + (f' | {motor_note}' if rehearsal else ''), flush=True)
             status = 'stopped'
         finally:

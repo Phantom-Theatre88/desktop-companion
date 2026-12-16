@@ -26,6 +26,9 @@ SCHEMAS={
 
 
 def schema_for(grammar):
+    if grammar and 'open-intent-contract' in grammar:
+        optional_text={"anyOf":[{"type":"null"},TEXT]}
+        return _object(purpose=optional_text,method=optional_text)
     if grammar and 'body-boundary' in grammar:
         return _object(verb={"enum":["wait","inspect","sense_body","change_view"]},target=TEXT,purpose=TEXT)
     first_line=(grammar or "").splitlines()
