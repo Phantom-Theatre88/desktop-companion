@@ -31,6 +31,7 @@ from self_direction import propose, validate, UNAVAILABLE
 from independent_experience import ExperienceIndex
 from view_memory import ViewMemory
 from body_learning import BodyLearning, numbers
+from object_words import ObjectWords, lesson_input
 from outcome_evidence import evidence as outcome_evidence, for_ghost
 from object_attunement import ObjectAttunement
 from motor_practice import MotorPractice
@@ -87,6 +88,7 @@ class IndependentGhost(EmbodiedGhost):
         super().__init__(path, at_ms=at_ms, resume_elapsed=False)
         self.experience=ExperienceIndex(self.memory.db)
         self.views=ViewMemory(self.memory.db)
+        self.object_words=ObjectWords(self.memory.db)
         self.proprioception=BodyLearning(self.memory.db)
         self.learn_body=True
         self.object_attunement=ObjectAttunement(self.memory.db)
@@ -252,6 +254,7 @@ async def decide(ghost, brain, seen, previous, uid):
                    'prior_room_changes':ghost.room_history(seen),
                    'previous_route_observed_clear_now':route_reobserved(previous or {},seen),
                    'object_recognition':seen.get('object_notices',[]),
+                   'taught_object_candidates':ghost.object_words.candidates(seen),
                    'current_focus': ghost.focus.object if ghost.focus else None}}
     memo = await asyncio.to_thread(brain.review,seen,context,{})
     seen['brain_context'] = {'priority': memo['priority'], 'summary': memo['summary']}
@@ -374,6 +377,7 @@ def accept(ghost, body, command):
     observation_state=None
     if ghost.last_scene is not None and receipt['intervention']=='none_reported':
         observation_state=ghost.views.observe(ghost.last_scene,command,feedback,at)
+        ghost.object_words.inspect(ghost.last_scene,command,feedback,at)
         ghost.experience.remember(ghost.last_scene,command,feedback,at)
         if ghost.object_attunement.remember(ghost.last_scene,command,feedback):
             print(f'物の経験を記憶 | {command["step"]+1} | 視線を合わせて確かめた特徴',flush=True)
@@ -524,13 +528,16 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                         await port.send('heart_hud',{'step':step,'seq':heart_seq,'kind':kind,
                             'levels':heart_snapshot(ghost),'extra':extra})
                     while not stop.is_set() and not (folder/'STOP').exists() and (not cycles or step < cycles):
+                        lesson=None
                         if desk and not queued and input_waiting():
                             entry=stream.readline()
                             if entry=="":
                                 stream=None
                             elif entry.strip():
                                 try:
-                                    desk_project=handle_input(desk,desk_project,entry.strip(),present=queued.append)
+                                    lesson=lesson_input(entry.strip()) if not rehearsal else None
+                                    if lesson is None:
+                                        desk_project=handle_input(desk,desk_project,entry.strip(),present=queued.append)
                                 except (ValueError,MemoryUnavailable) as error:
                                     print(f"AKARI > {error}",flush=True)
                         intake = await asyncio.to_thread(inbox_step, folder, brain)
@@ -540,6 +547,19 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                         if raw.get('cue') is not None:
                             raise RuntimeError('Independent runtime rejects directed action cues')
                         seen = observation(raw, step)
+                        if lesson:
+                            now=max(wall_ms(),ghost._event_wall)
+                            kind,word=lesson
+                            if kind=='describe':
+                                line,record=ghost.object_words.offer(seen,now)
+                                queued.append({'text':line,'described_object':record,'object_lesson':True})
+                            elif kind=='recall':
+                                queued.append({'text':ghost.object_words.recall(seen),'object_lesson':True})
+                            else:
+                                learned_word=ghost.object_words.taught(word,seen,now)
+                                line=(f"「{word}」だね。今見えている特徴と一緒に覚えたよ。" if learned_word
+                                      else "どの物の名前か確かめたい。先に見えた特徴を聞いてね。")
+                                queued.append({'text':line,'object_lesson':True})
                         area={'workroom':'作業室','passage':'通路','storage':'倉庫'}.get(seen['place'],seen['place'])
                         hud={'condition':area,'senses':['vision'] if seen['visible'] else []}
                         if free_body:
@@ -586,6 +606,7 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                         presentation = None
                         unsolicited = None
                         first_meeting = False
+                        object_disclosure=None
                         is_safe_talk=allows_desk_talk(command, seen)
                         if desk and not queued and is_safe_talk:
                             if meet_kim and command['intent'] in ('wait','inspect'):
@@ -594,7 +615,11 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                             if unsolicited is None:
                                 unsolicited=desk.initiate(input_waiting,defer=True)
                         if desk and ((queued and allows_desk_talk(command, seen, unsolicited=False)) or unsolicited):
-                            words=queued.pop(0)["text"] if queued else unsolicited[0]
+                            from_owner=queued.pop(0) if queued else None
+                            words=from_owner["text"] if from_owner else unsolicited[0]
+                            if from_owner and from_owner.get('object_lesson'):
+                                ghost.object_words.spoken=None
+                                object_disclosure=from_owner.get('described_object')
                             act=desk.social.talk_intent(words,command['id']+'-talk',
                                                        origin='initiative' if unsolicited else 'reply')
                             try:
@@ -654,6 +679,8 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                             if command.get("social_expression"):
                                 body_expressed=daily_body_result(ghost,command,result)
                             desk.last_character_talk=desk.social.talk_outcome(command['character_talk']['id'],displayed)
+                            if displayed and object_disclosure is not None:
+                                ghost.object_words.spoken=object_disclosure
                             if unsolicited and displayed:
                                 if first_meeting:
                                     desk.finish_first_meeting()

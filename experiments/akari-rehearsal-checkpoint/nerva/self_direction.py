@@ -26,6 +26,7 @@ def propose(engine, packet):
         "<start_of_turn>user\n"
         "You are AKARI's local reasoning component. From present senses, Heart and past experience, "
         "suggest one thing AKARI wants to understand or do. Do not invent facts. "
+        "Names taught by Kim are memories; a similar object's name is a possibility, not an identity or use. "
         "Available purposes: "+options+
         "Return JSON with verb, target (exact visible ID, empty for wait or sense_body), and purpose. "
         "own_body_sense is firsthand body feedback; null means unknown, not absent. "
