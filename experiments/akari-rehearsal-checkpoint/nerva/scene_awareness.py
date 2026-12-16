@@ -94,3 +94,53 @@ def read_scene(engine,survey):
     unknown={obj["unknown"]:facts[obj["unknown"]]} if obj["unknown"] else {}
     return {"state":"grounded_reading" if identified and unknown else "incomplete_reading",
             "cited_seen":identified,"cited_unknown":unknown}
+
+
+class SceneTracks:
+    """Short-lived observations for Brain. Not a source of live destinations."""
+    def __init__(self):
+        self.place=None
+        self.frame=-1
+        self.last={}
+
+    def update(self, seen):
+        place, frame = seen.get("place"), seen.get("step")
+        if not isinstance(place,str) or type(frame) is not int:
+            return {"current":[],"last_seen_only":[]}
+        if self.place!=place or frame<self.frame:
+            self.place=place
+            self.last.clear()
+        self.frame=frame
+        current=[]
+        ids=set()
+        for o in seen.get("visible",[])[:18]:
+            if not isinstance(o,dict):continue
+            handle=o.get("id")
+            if (not isinstance(handle,str) or o.get("visibility","visible")!="visible"
+                    or not handle or len(handle)>96 or handle in ids):
+                continue
+            ids.add(handle)
+            xyz=o.get("relative_m")
+            xyz=list(xyz) if isinstance(xyz,list) and len(xyz)==3 and all(real(x,-30,30) for x in xyz) else None
+            kind=o.get("kind","unknown")
+            if kind not in ("person","item","unknown"):kind="unknown"
+            prior=self.last.get(handle)
+            row={"id":handle,"kind":kind,"currently_visible":True,
+                 "current_relative_m":xyz,"observed_at_frame":frame}
+            if prior and prior["observed_at_frame"]<frame-1:
+                row["same_scene_handle_seen_before"]=True
+            if kind=="person":current.append(row)
+            self.last[handle]=row
+        previous=[]
+        for handle,row in list(self.last.items()):
+            count=frame-row["observed_at_frame"]
+            if count>8:
+                del self.last[handle]
+            elif handle not in ids and count>0 and row["kind"]=="person":
+                previous.append({"id":handle,"kind":row["kind"],"currently_visible":False,
+                                 "current_relative_m":None,
+                                 "last_seen_at_frame":row["observed_at_frame"],
+                                 "relative_m_at_previous_observation_not_current":row["current_relative_m"]})
+        if len(self.last)>64:
+            self.last=dict(sorted(self.last.items(),key=lambda x:x[1]["observed_at_frame"])[-64:])
+        return {"current":current,"last_seen_only":previous[:8]}

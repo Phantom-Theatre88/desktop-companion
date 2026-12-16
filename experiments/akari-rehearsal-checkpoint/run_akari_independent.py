@@ -19,7 +19,7 @@ from brain_thought_local import BrainEngine
 from brain_boundary import expression_style
 from nerva.conversation import Inbox
 from akari_desk import Partner, handle_input, DESK_CONTEXT_TOKENS
-from nerva.scene_awareness import snapshot as scene_snapshot, read_scene
+from nerva.scene_awareness import snapshot as scene_snapshot, read_scene, SceneTracks
 from nerva.notion_memory import MemoryUnavailable
 from nerva import talk as nerva_talk
 from ghost_core import SemanticEvent, HeartSnapshot
@@ -115,6 +115,7 @@ class IndependentGhost(EmbodiedGhost):
         self.learn_body=True
         self.object_attunement=ObjectAttunement(self.memory.db)
         self.last_scene=None
+        self.scene_tracks=SceneTracks()
         db=self.memory.db
         with db:
             db.execute("""CREATE TABLE IF NOT EXISTS independent_outcome(
@@ -330,6 +331,7 @@ async def decide(ghost, brain, seen, previous, uid, *, body_request=None):
                    'place': seen['place'],
                    'visible': [{k:o[k] for k in ('id','kind','distance','visible_form','meaning_unknown','route_observed','detail','bearing_rad','relative_m','public_call','brightness','observed_approach_m_s','observed_lateral_speed_m_s','optics') if k in o}
                                for o in seen['visible']][:12],
+                   'people_observation':ghost.scene_tracks.update(seen),
                    'heart': {k:round(getattr(ghost.runtime,k), 3)
                              for k in ('mood','curiosity','attention','sleepiness','comfort')},
                    'previous_body': previous,
@@ -393,7 +395,9 @@ async def receive_ongoing(port, app, brain, ghost, seen, command, deadline):
                 or type(travel) not in (int,float) or not -1.<=travel<=2.):
             return
         target=next((o for o in seen['visible'] if o.get('id')==command['object']), None)
-        visible=[{**target,'route_observed':'clear' if event['route_clear'] else 'blocked'}] if target and event['target_visible'] else []
+        # A visibility bit confirms presence only; it cannot refresh old coordinates.
+        visible=[{'id':target['id'],'kind':target.get('kind','unknown'),
+                  'route_observed':'clear' if event['route_clear'] else 'blocked'}] if target and event['target_visible'] else []
         prop=event.get('observed_prop')
         if isinstance(prop,dict) and prop.get('visibility')=='visible' and isinstance(prop.get('id'),str):
             visible+=observation({'visible':[prop]},command['step'])['visible']
@@ -402,6 +406,8 @@ async def receive_ongoing(port, app, brain, ghost, seen, command, deadline):
                 'recalled_observations':ghost.experience.relevant({**seen,'visible':visible}),
                 'prior_room_changes':ghost.room_history({**seen,'visible':visible}),
                 'motion_observation':{k:event[k] for k in ('target_visible','route_clear','is_moving','traveled_m','observed_s')}}
+        packet['motion_observation']['target_current_relative_m']=None
+        packet['motion_observation']['last_full_frame_relative_m_not_current']=target.get('relative_m') if target else None
         engine=brain.form_purpose if hasattr(brain,'form_purpose') else lambda data:propose(brain,data)
         task=asyncio.create_task(asyncio.to_thread(engine,packet))
         proposed=(event['seq'],visible)

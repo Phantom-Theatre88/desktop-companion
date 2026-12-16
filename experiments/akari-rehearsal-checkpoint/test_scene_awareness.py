@@ -49,3 +49,24 @@ class TestSceneAwareness(unittest.TestCase):
                 return {"content":json.dumps({"visible":"V1","unknown":None})}
         self.assertEqual(read_scene(Model(),s)["state"],"incomplete_reading")
 
+
+from nerva.scene_awareness import SceneTracks
+
+
+class TestSceneTrackContinuity(unittest.TestCase):
+    def test_lost_then_reacquired_uses_new_position_not_last_seen(self):
+        tracks=SceneTracks()
+        person={"id":"person-a","kind":"person","relative_m":[0,0,1]}
+        def obs(step,visible,place="A"):
+            return tracks.update({"step":step,"place":place,"visible":visible})
+        self.assertEqual(obs(1,[person])["current"][0]["current_relative_m"],[0,0,1])
+        hidden=obs(2,[{**person,"visibility":"occluded","relative_m":[9,9,9]}])
+        self.assertEqual(hidden["current"],[])
+        self.assertIsNone(hidden["last_seen_only"][0]["current_relative_m"])
+        self.assertEqual(hidden["last_seen_only"][0]["relative_m_at_previous_observation_not_current"],[0,0,1])
+        found=obs(3,[{**person,"relative_m":[1,0,2]}])
+        self.assertEqual(found["last_seen_only"],[])
+        self.assertEqual(found["current"][0]["current_relative_m"],[1,0,2])
+        self.assertTrue(found["current"][0]["same_scene_handle_seen_before"])
+        self.assertEqual(obs(4,[],"B")["last_seen_only"],[])
+
