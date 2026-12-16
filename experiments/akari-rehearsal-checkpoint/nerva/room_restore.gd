@@ -30,7 +30,9 @@ func restore(actor:Node3D)->bool:
 	if out:out.store_string(JSON.stringify(object_ids))
 	return not selected.is_empty()
 
-func see(actor:Node3D, eye:Vector3)->Dictionary:
+func see(eye:Vector3, forward:Vector3)->Dictionary:
+	if forward.length_squared()<.99:return {}
+	forward=forward.normalized()
 	var result:Dictionary={}
 	for i in range(selected.size()):
 		var mesh:=selected[i]
@@ -38,10 +40,10 @@ func see(actor:Node3D, eye:Vector3)->Dictionary:
 		var point:=box.get_center()
 		var v:=point-eye
 		var planar:=Vector2(v.x,v.z)
-		var angle:=wrapf(atan2(v.x,v.z)-actor.rotation.y,-PI,PI)
-		if planar.length()>.03 and v.length()<=3.2 and absf(angle)<=1.1 and absf(atan2(v.y,planar.length()))<1.1:
+		if planar.length()>.03 and v.length()<=3.2 and v.normalized().dot(forward)>=cos(1.1):
 			var surface:Variant=box.intersects_segment(eye,point)
-			var nearest:=eye.distance_to(surface) if surface is Vector3 else v.length()
+			if not surface is Vector3:continue
+			var nearest:=eye.distance_to(surface)
 			var blocked:=false
 			for b in occluders:
 				if b==box:continue
@@ -50,7 +52,7 @@ func see(actor:Node3D, eye:Vector3)->Dictionary:
 					blocked=true
 					break
 			if not blocked:
-				result["surface-"+str(i+1)]={"position":point,"bounds":box.size}
+				result["surface-"+str(i+1)]={"position":surface}
 	return result
 
 

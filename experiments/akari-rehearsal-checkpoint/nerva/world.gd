@@ -1321,6 +1321,12 @@ func advance_world() -> void:
 		if object_markers.has(key):
 			object_markers[key].position=objects[key]
 
+# For this avatar, neutral forward is its +Z. Measure the head's
+# rotation from the imported neutral pose rather than using torso heading.
+func restored_room_head_forward()->Vector3:
+	var rotated:=rig.get_bone_global_pose(indices["head"]).basis.get_rotation_quaternion()
+	return (rig.global_basis*((rotated*rest_world.inverse())*Vector3.BACK)).normalized()
+
 func object_is_visible(key:String,mid_motion:=false)->bool:
 	if os_free:return free_visitor_visible if key=="visitor" else key in [DETAIL_ITEM,"障害物"]
 	if autonomous_layout:
@@ -1629,7 +1635,7 @@ func _process(raw_dt:float) -> void:
 		if not encounter_mode.is_empty():encounter_sample=encounter_now(0.)
 		if restored_room:
 			for key in restored_seen:objects.erase(key)
-			restored_seen=restored_room.see(avatar,rig.to_global(p("head")))
+			restored_seen=restored_room.see(rig.to_global(p("head")),restored_room_head_forward())
 			for key in restored_seen:objects[key]=restored_seen[key].position
 		var percepts:Array=[]
 		for k in objects:
@@ -1668,6 +1674,7 @@ func _process(raw_dt:float) -> void:
 					percepts[-1]["meaning_unknown"]=true
 					# The selected mesh is only a visible surface, never the identity,
 					# dimensions, or function of the whole piece of furniture.
+					percepts[-1]["kind"]="surface"
 					percepts[-1]["visible_form"]="bounded_surface"
 				if not optics.is_empty():
 					percepts[-1]["optics"]=optics
@@ -2209,8 +2216,10 @@ func _process(raw_dt:float) -> void:
 				var marker:MeshInstance3D=object_markers.get(target)
 				if endpoint_result.get("state") in ["guarded","target_lost"]:
 					result=endpoint_result
-				elif not object_is_visible(target,true) or marker==null or not marker.is_visible_in_tree():
+				elif not object_is_visible(target,true):
 					result={"state":"target_lost"}
+				elif marker==null or not marker.is_visible_in_tree():
+					result={"state":"unavailable"}
 				elif enabled and not side.is_empty():
 					result=whole.approach_hand_surface(side,target,marker,smoothstep(.12,.65,timer),hand_guard_geometry())
 				result["part"]=part
@@ -2367,8 +2376,19 @@ func _process(raw_dt:float) -> void:
 		if speaker_goal!=null and speaker_goal.running():regular_done=false
 		if (track_done or regular_done) and (not attempting_free or free_motor.phase==0) and not voice.active() and (not driving_forward or not approach.moving) and (not withdrawal or not withdrawal.moving) and (not scope_back or not scope_back.moving):
 			var status:="idle"
+			var current_room_view:Dictionary={}
 			if target!="":
 				status="occluded" if not available else ("observed" if absf(yaw-requested)<.18 else "not_aligned")
+			if restored_room and str(received.intent)=="inspect" and target in restored_seen:
+				# Re-observe at the measured head pose. A cached sighting or
+				# matching horizontal yaw alone cannot prove inspection.
+				var eye:=rig.to_global(p("head"))
+				var forward:=restored_room_head_forward()
+				current_room_view=restored_room.see(eye,forward).get(target,{})
+				if current_room_view.is_empty():status="occluded"
+				else:
+					var ray:Vector3=current_room_view.position-eye
+					status="observed" if forward.angle_to(ray)<.18 else "not_aligned"
 			if str(received.intent)=="acknowledge" and status=="observed":
 				status="acknowledged" if peak_pitch>.08 else "not_aligned"
 			var fact_receipts:Array=[]
@@ -2473,7 +2493,8 @@ func _process(raw_dt:float) -> void:
 			if coupled_rehearsal:seen_revision["same_scene"]=coupled_history.duplicate(true)
 			var inspection_view:Dictionary={}
 			if autonomous_layout and status=="observed" and str(received.intent)=="inspect" and objects.has(target):
-				var relative:Vector3=objects[target]-avatar.position
+				var observed_point:Vector3=current_room_view.get("position",objects[target])
+				var relative:Vector3=observed_point-avatar.position
 				inspection_view={"relative_m":[relative.x,relative.y,relative.z]}
 			if whole!=null:
 				if str(received.intent)=="sense_body" and received.has("whole_trial") and motor_on and body_on and not new_cart_notice() and not room_prop_contacts_body():

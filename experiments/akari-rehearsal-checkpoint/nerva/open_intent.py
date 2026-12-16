@@ -90,6 +90,7 @@ def formulate(engine, packet):
         "If your entire method is a simple physical relation to a visible object, you may use effect (part, exact target ID, relation) and method null. "
         "Choose the relation yourself. The body can measure near_surface or near_opposing_surfaces for leftHand or rightHand if seen, not touch or grasp. "
         "Do not substitute that for a different intent or just one part of a compound method. Use effect null otherwise. "
+        "An observation of kind surface is the visible surface itself; you have not seen a separate object on it unless that object has its own observation. "
         "Surface observation reports measured faces now and in the recent view; it is not proof of reach, contact, possession, or an unseen opposite face. "
         "If the last attempt did not finish, weigh the recorded reason against what you sense now, without treating it as a new order or a completed action. "
         "When interrupted_goal is present, decide afresh whether and why the previous purpose still matters. "
