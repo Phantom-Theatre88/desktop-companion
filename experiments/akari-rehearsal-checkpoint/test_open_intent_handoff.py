@@ -35,6 +35,8 @@ class HandoffTest(unittest.IsolatedAsyncioTestCase):
             brain=Brain("I will sit on surface-3 and look around")
             first=await decide(ghost,brain,self.room(0),None,"first")
             self.assertEqual(len(brain.calls),1)
+            self.assertTrue(brain.calls[0]["prompt"].startswith("<start_of_turn>user\n"))
+            self.assertTrue(brain.calls[0]["prompt"].endswith("<end_of_turn>\n<start_of_turn>model\n"))
             self.assertNotIn("Available purposes",brain.calls[0]["prompt"])
             self.assertEqual(first["choice_source"],"nerva_handoff")
             self.assertEqual(first["object"],"")
@@ -116,6 +118,15 @@ class HandoffTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(command["intent"],"wait")
             self.assertEqual(command["intent_handoff"]["state"],"human_safety_hold")
             ghost.memory.close()
+
+    def test_literal_orientation_keeps_target_and_never_substitutes(self):
+        brain=lambda m: OwnIntent("I want to look.",m)
+        visible=self.room(0)["visible"]
+        act,state=bind(brain("I will turn my head towards surface-3."),visible,True)
+        self.assertEqual((state,act["intent"],act["object"]),("dispatched","inspect","surface-3"))
+        self.assertEqual(bind(brain("turn my head towards surface-8"),visible,True),(None,"target_not_observed"))
+        self.assertEqual(bind(brain("turn my head towards surface-3"),visible,False),(None,"body_not_available"))
+        self.assertEqual(bind(brain("turn my head towards surface-3 after sitting"),visible,True),(None,"method_not_supported"))
 
     def test_does_not_guess_target_or_body_readiness(self):
         method=lambda s: OwnIntent("I want to know.",s)

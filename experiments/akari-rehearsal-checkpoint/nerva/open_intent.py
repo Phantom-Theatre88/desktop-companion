@@ -110,9 +110,9 @@ def formulate(engine, packet):
             " There is no new order. The previous attempt is over. Describe what you yourself want given the new scene. "
             "Do not quote a prior instruction or speak on behalf of the person who called."
         )
-    prompt=("<start_of_turn>user\\n"+instruction+"\\n"+
+    prompt=("<start_of_turn>user\n"+instruction+"\n"+
             json.dumps(evidence,ensure_ascii=False,allow_nan=False)+
-            "<end_of_turn>\\n<start_of_turn>model\\n")
+            "<end_of_turn>\n<start_of_turn>model\n")
     try:
         r=engine.request("/completion",{"prompt":prompt,"grammar":EMBODIED_GRAMMAR,
             "n_predict":195,"temperature":.3,"cache_prompt":True},timeout=30)
@@ -234,6 +234,15 @@ def bind(intent, visible, body_ready, *, continuation=None):
         action="step_effect"
     elif re.fullmatch(r"(?:change (?:(?:my|your|the) )?viewpoint|look from a different position|move to get a different view)",m,re.IGNORECASE):
         action="change_view"
+    elif match := re.fullmatch(
+            r"(?i:turn (?:my|your) head (?:toward(?:s)?|to look at)) ([A-Za-z0-9_-]{1,100})",m):
+        # Literal head orientation towards the observed target is the
+        # existing gaze motor; it does not move the avatar to the target.
+        target=match[1]
+        if not any(item.get("id")==target and item.get("visibility")=="visible" for item in visible):
+            return None,"target_not_observed"
+        if not body_ready:return None,"body_not_available"
+        action="inspect"
     elif match := re.fullmatch(r"(?i:inspect|look at|observe) (?:(?i:the) )?([\w-]{1,100})",m):
         target=match[1]
         if not any(item.get("id")==target and item.get("visibility")=="visible" for item in visible):
