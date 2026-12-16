@@ -92,6 +92,31 @@ def requests_new_local_draft(message):
     return bool(re.search(r"(?:下書き|文案|草稿|たたき台|草案)を\s*(?:作って(?:ください)?|作成して(?:ください)?|書いて(?:ください)?|まとめて(?:ください)?|お願いします)[。！!]*$",text))
 
 
+def room_experience_for_talk(scene, previous):
+    """Only lived facts from this room; never a transcript or work memory."""
+    if not scene or scene.get("place")!="akari-bedroom-v01":
+        return {}
+    surfaces={o["id"] for o in scene.get("visible",[])
+              if o.get("kind")=="surface" and o.get("visibility")=="visible"
+              and isinstance(o.get("id"),str)}
+    floor=scene.get("scene_awareness",{}).get("sampled_floor",[])
+    context={"visible_unidentified_surfaces":len(surfaces),
+             "some_floor_visible":any(row.get("state")=="visible_floor" for row in floor),
+             "some_ground_out_of_view":any(row.get("state") in {"occluded","outside_view","unobserved"}
+                                           for row in floor)}
+    previous=previous or {}
+    handoff=previous.get("intent_handoff") or {}
+    result=previous.get("intent_effect") or {}
+    if (previous.get("place")==scene["place"] and previous.get("choice_source")=="brain_ghost"
+            and "kim_request" not in handoff and result.get("target") in surfaces
+            and result.get("intended")=="see_target" and result.get("eyes")
+            and result.get("state") in {"achieved","not_achieved"}
+            and (previous.get("evidence") or {}).get("intervention")=="none_reported"):
+        context["previous_own_look"]=("looked_directly_at_a_surface" if result["state"]=="achieved"
+                                      else "moved_eyes_but_did_not_get_a_direct_view")
+    return context
+
+
 class Partner:
     def __init__(self, folder, brain, ghost, notion=None):
         self.folder=Path(folder)
@@ -114,6 +139,8 @@ class Partner:
                 AKARI_CHARACTER+"\n"
                 "これはKimの質問への返事ではありません。Ghostが、今の気分から自分で話しかけようとしました。"
                 "その気分に合う短い日本語を、友達に向けた自分の言葉で書いてください。"
+                "lived_room があれば、今自分が見えること／自分の直前の身体の体験。話題にしたくなければ使わなくてよい。"
+                "面が見えるだけで物の名前や用途は分からない。床が見えることは、歩いた・座ったという意味ではない。"
                 "見ていないKimの様子、仕事、過去の出来事を作らず、ト書きは書きません。"
                 "言葉を出す場合は utterance の text に実際に話す文を書き、kind は reply または ask。"
                 "今は話さない場合は kind を silent、text を空にしてください。operation は null。\n"
@@ -661,6 +688,10 @@ class Partner:
         if intent is None:
             return None
         self._social_attempt=self.ghost._event_wall+60_000
+        lived=room_experience_for_talk(getattr(self.ghost,"last_scene",None),
+                                       getattr(self.ghost,"last_body",None))
+        if lived:
+            intent={**intent,"lived_room":lived}
         try:
             choice=self.call({"ghost_initiative":intent})
         except (OSError,RuntimeError,ValueError,KeyError,TypeError):

@@ -943,7 +943,8 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                                 unsolicited=None
                             else:
                                 command={**command,'character_talk':encoded}
-                                if first_meeting or (command['intent']=='wait' and not command['object']):
+                                if (first_meeting or (command['intent']=='wait' and not command['object'])
+                                        or (unsolicited and command['intent']=='inspect')):
                                     command['social_expression']=encoded["expression"]
                         if not desk and not rehearsal and (not headless or media_factory is not None):
                             if command['intent'] in ('wait','inspect','acknowledge'):

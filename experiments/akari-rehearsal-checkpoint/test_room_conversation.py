@@ -3,7 +3,7 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 
-from akari_desk import Partner
+from akari_desk import Partner, room_experience_for_talk
 from run_akari_independent import IndependentGhost
 
 
@@ -21,6 +21,38 @@ class RoomConversation(unittest.TestCase):
                 self.assertIn("silent",prompt)
                 self.assertNotIn("draft_requested",prompt)
                 self.assertNotIn("approved_files",prompt)
+
+    def test_current_room_effect_not_work_data_or_prior_directive(self):
+        scene={"place":"akari-bedroom-v01","visible":[
+            {"id":"surface-1","kind":"surface","visibility":"visible","identity":"private label"},
+            {"id":"stale","kind":"surface","visibility":"hidden","identity":"private label"}],
+            "scene_awareness":{"sampled_floor":[{"state":"visible_floor"},{"state":"occluded"}]}}
+        past={"place":scene["place"],"choice_source":"brain_ghost",
+              "intent_effect":{"target":"surface-1","intended":"see_target","eyes":True,"state":"not_achieved"},
+              "evidence":{"intervention":"none_reported"},"purpose":"not for sharing"}
+        expected={"visible_unidentified_surfaces":1,"some_floor_visible":True,
+                  "some_ground_out_of_view":True,
+                  "previous_own_look":"moved_eyes_but_did_not_get_a_direct_view"}
+        self.assertEqual(room_experience_for_talk(scene,past),expected)
+        for unusable in ({**past,"place":"test-room"}, {**past,"intent_handoff":{"kim_request":"private"}},
+                         {**past,"evidence":{"intervention":"safety_interlock"}}):
+            self.assertNotIn("previous_own_look",room_experience_for_talk(scene,unusable))
+        with tempfile.TemporaryDirectory() as d:
+            ghost=IndependentGhost(Path(d)/"ghost.sqlite3")
+            with closing(ghost.memory):
+                ghost.last_scene=scene
+                ghost.last_body=past
+                desk=Partner(d,None,ghost)
+                captured=[]
+                desk.call=lambda packet: captured.append(packet) or {"op":"ask","file":0,"field":"","reply":"ちょっと話していい？"}
+                desk.social.initiative=lambda **_:None
+                self.assertIsNone(desk.initiate(defer=True))
+                self.assertEqual(captured,[])
+                desk.social.initiative=lambda **_:{"reason":"want_to_connect","heart":{"social":.6}}
+                text,intent=desk.initiate(defer=True)
+                self.assertEqual(intent["lived_room"],expected)
+                self.assertEqual(captured,[{"ghost_initiative":intent}])
+                self.assertEqual(text,"ちょっと話していい？")
 
     def test_no_scope_only_talk_and_real_contact(self):
         with tempfile.TemporaryDirectory() as d:

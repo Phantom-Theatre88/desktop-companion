@@ -121,7 +121,7 @@ class DailyDeskBody(unittest.TestCase):
             with closing(ghost.memory):
                 result=ghost.memory.trend(None,"own_social_expression","daily_desk",ghost._wall)
                 self.assertIsNotNone(result)
-                self.assertEqual(result["count"],1)
+                self.assertEqual(result["count"],2)
                 self.assertEqual(ghost.last_body["verb"],"inspect")
                 displayed=ghost.memory.trend(None,"character_text","daily_desk",ghost._wall)
                 self.assertEqual(displayed["count"],2)
