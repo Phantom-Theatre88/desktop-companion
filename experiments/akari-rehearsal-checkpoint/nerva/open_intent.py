@@ -87,7 +87,7 @@ def formulate(engine, packet):
         "physical or sensory change clear, without motor commands or a route. "
         "For a specific observed object use its exact observed ID. Do not claim something is known without evidence. "
         "If your entire method is a simple physical relation to a visible object, you may use effect (part, exact target ID, relation) and method null. "
-        "Choose the relation yourself. The body can measure near_surface for leftHand or rightHand, not touch or grasp. "
+        "Choose the relation yourself. The body can measure near_surface or near_opposing_surfaces for leftHand or rightHand if seen, not touch or grasp. "
         "Do not substitute that for a different intent or just one part of a compound method. Use effect null otherwise. "
         "If the last attempt did not finish, distinguish the prior physical result from what you sense now. "
         "When interrupted_goal is present, decide afresh whether and why the previous purpose still matters. "
@@ -167,7 +167,7 @@ def bind(intent, visible, body_ready, *, continuation=None):
         effect=intent.effect
         if intent.request is not None or intent.method is not None or intent.purpose is None:
             return None,"method_not_supported"
-        if effect.get("relation")!="near_surface" or effect.get("part") not in ("leftHand","rightHand"):
+        if effect.get("relation") not in ("near_surface","near_opposing_surfaces") or effect.get("part") not in ("leftHand","rightHand"):
             return None,"method_not_supported"
         target=effect.get("target")
         if not target or not any(item.get("id")==target and item.get("visibility")=="visible"

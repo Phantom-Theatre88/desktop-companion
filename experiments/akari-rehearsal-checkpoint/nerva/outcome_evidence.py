@@ -66,6 +66,35 @@ def endpoint_effect(command, actual, intervention):
             or actual.get("constraints_ok") is not True):
         return None
     part,direction=goal.get("part"),goal.get("direction")
+    if goal.get("relation")=="near_opposing_surfaces":
+        relation="near_opposing_surfaces"
+        target=command.get("object")
+        if not target or actual.get("object")!=target or part not in ("leftHand","rightHand"):
+            return None
+        evidence={"intended":relation,"part":part,"target":target,
+                  "meaning":"two_fingertip_proxy_distances_only"}
+        if intervention!="none_reported":
+            return {**evidence,"state":"blocked","reason":intervention}
+        raw=mapping(actual.get("endpoint_result"))
+        if (raw.get("part"),raw.get("object"),raw.get("relation"))!=(part,target,relation):
+            return {**evidence,"state":"unconfirmed","reason":"missing_or_mismatched_result"}
+        state=raw.get("state")
+        n=raw.get("observed_face_count")
+        if type(n) is int and 0<=n<=6:
+            evidence["observed_face_count"]=n
+        if state in ("guarded","target_lost","unavailable","opposing_faces_not_available","no_progress"):
+            return {**evidence,"state":"blocked" if state=="guarded" else "not_achieved","reason":state}
+        ends=mapping(raw.get("endpoints"))
+        if state!="measured" or set(ends)!={"thumb","index"}:
+            return {**evidence,"state":"unconfirmed","reason":"missing_measurement"}
+        for sample in ends.values():
+            if not isinstance(sample,dict):
+                return {**evidence,"state":"unconfirmed","reason":"invalid_geometry"}
+            before,after=sample.get("before_m"),sample.get("after_m")
+            if measured(before,0.,50.) is None or measured(after,0.,50.) is None or after>before+.0001:
+                return {**evidence,"state":"unconfirmed","reason":"invalid_geometry"}
+        return {**evidence,"state":"achieved" if all(s["after_m"]<=.002 for s in ends.values()) else "not_achieved",
+                "proxy_remaining_m":{digit:round(sample["after_m"],5) for digit,sample in ends.items()}}
     if goal.get("relation")=="near_surface":
         target=command.get("object")
         if not target or actual.get("object")!=target or part not in ("leftHand","rightHand"):

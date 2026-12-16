@@ -76,7 +76,7 @@ static func sites_for_box(box:MeshInstance3D, positions:Dictionary, face_samples
 
 ## One measured calibration increment. Never an actual-contact receipt.
 static func jog_observed_pair(controller:RefCounted,pads:Node3D,box:MeshInstance3D,source:CollisionObject3D,samples:Array,obstacles:Array=[])->Dictionary:
-	if not is_instance_valid(pads) or not is_instance_valid(source) or not is_instance_valid(box) or box.get_parent()!=source:
+	if not is_instance_valid(pads) or not is_instance_valid(source) or not is_instance_valid(box) or (box.get_parent()!=source and source.get_parent()!=box):
 		return {"state":"unavailable"}
 	controller.finish_probe()
 	var observed:Array=[]

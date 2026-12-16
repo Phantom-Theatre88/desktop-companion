@@ -406,6 +406,12 @@ var social_peak:=0.
 var body_sample:Dictionary={}
 const HandContact=preload("res://nerva/hand_contact.gd")
 var hand_contact_samples:Dictionary={}
+const FingerTargets=preload("res://nerva/observed_finger_targets.gd")
+const FingerPads=preload("res://nerva/finger_contact_pads.gd")
+const EYE_QUERY_LAYER:=131072
+var eye_surfaces:Dictionary={}
+var eye_recent:Dictionary={}
+var local_finger_pads:Dictionary={}
 const WholeSupport=preload("res://nerva/whole_support.gd")
 var whole:RefCounted
 var whole_sample:Dictionary={}
@@ -1002,6 +1008,91 @@ func _ready() -> void:
 		marker.position=objects[key]
 		add_child(marker)
 		object_markers[key]=marker
+	if autonomous_layout:setup_eye_surfaces()
+
+## Observation colliders match rendered props and have no motor collision
+## layer or mask. They cannot push a prop, support the body, or attest contact.
+func setup_eye_surfaces()->void:
+	for key in object_markers:
+		var marker:MeshInstance3D=object_markers[key]
+		var shape:Shape3D
+		if marker.mesh is BoxMesh:
+			shape=BoxShape3D.new()
+			shape.size=marker.mesh.size
+		elif marker.mesh is SphereMesh:
+			shape=SphereShape3D.new()
+			shape.radius=marker.mesh.radius
+		elif marker.mesh is CapsuleMesh:
+			shape=CapsuleShape3D.new()
+			shape.radius=marker.mesh.radius
+			shape.height=marker.mesh.height
+		else:continue
+		var surface:=StaticBody3D.new()
+		surface.collision_layer=EYE_QUERY_LAYER
+		surface.collision_mask=0
+		var hit:=CollisionShape3D.new()
+		hit.shape=shape
+		surface.add_child(hit)
+		marker.add_child(surface)
+		eye_surfaces[key]=surface
+	for side in ["left","right"]:
+		# Pure landmark readback in this path, no contact/collision power.
+		var pads:=FingerPads.new(self,side,262144)
+		add_child(pads)
+		pads.set_physics_process(false)
+		local_finger_pads[side]=pads
+
+func scan_finger_target(key:String)->Array:
+	if not eye_surfaces.has(key) or not object_is_visible(key,true):
+		eye_recent.erase(key)
+		return []
+	var mark:MeshInstance3D=object_markers[key]
+	var collider:StaticBody3D=eye_surfaces[key]
+	if not mark.is_visible_in_tree() or not mark.mesh is BoxMesh or not indices.has("leftEye") or not indices.has("rightEye"):
+		eye_recent.erase(key)
+		return []
+	for tag in eye_surfaces:
+		var peer:MeshInstance3D=object_markers[tag]
+		var body:StaticBody3D=eye_surfaces[tag]
+		body.collision_layer=EYE_QUERY_LAYER if peer.is_visible_in_tree() else 0
+	var now:=Time.get_ticks_msec()
+	var old:Dictionary=eye_recent.get(key,{})
+	for face in old.keys():
+		if now-int(old[face].observed_ms)>FingerTargets.MAX_EVIDENCE_MS or not old[face].pose.is_equal_approx(collider.global_transform):
+			old.erase(face)
+	var half:Vector3=mark.mesh.size*.5
+	var gaze:Vector3=avatar.global_basis.z.normalized()
+	for eye in ["leftEye","rightEye"]:
+		var origin:Vector3=rig.to_global(p(eye))
+		for axis in 3:
+			for side in [-1.,1.]:
+				var local:=Vector3.ZERO
+				local[axis]=half[axis]*side
+				var site:=mark.to_global(local)
+				var ray:=site-origin
+				if ray.length()<.015 or ray.length()>2.5 or ray.normalized().dot(gaze)<.44:continue
+				var q:=PhysicsRayQueryParameters3D.create(origin,site+ray.normalized()*.01,EYE_QUERY_LAYER)
+				var hit:=get_world_3d().direct_space_state.intersect_ray(q)
+				var sample:=FingerTargets.measured_face(hit,collider)
+				if sample.is_empty() or sample.position.distance_to(site)>.001:continue
+				old[axis*2+(1 if side>0. else 0)]=sample
+	eye_recent[key]=old
+	return old.values()
+
+func opposing_surface_effect(side:String,target:String)->Dictionary:
+	var marker:MeshInstance3D=object_markers.get(target)
+	var source:StaticBody3D=eye_surfaces.get(target)
+	if marker==null or source==null or not local_finger_pads.has(side):
+		return {"state":"unavailable"}
+	if not object_is_visible(target,true) or not marker.is_visible_in_tree():
+		eye_recent.erase(target)
+		return {"state":"target_lost"}
+	var samples:=scan_finger_target(target)
+	var result:=FingerTargets.jog_observed_pair(whole,local_finger_pads[side],marker,source,
+		samples,object_markers.values())
+	result["observed_face_count"]=samples.size()
+	return result
+
 func optical_features(key:String)->Dictionary:
 	if not autonomous_layout or key not in ["item_a","item_b",ROOM_PROP]:return {}
 	var marker:MeshInstance3D=object_markers.get(key)
@@ -1380,9 +1471,11 @@ func _process(raw_dt:float) -> void:
 		for k in objects:
 			if k in [CART,ROOM_PROP]:continue
 			var shown:=object_is_visible(str(k))
+			if autonomous_layout and not shown:eye_recent.erase(k)
 			if view_only:
 				object_markers[k].visible=shown if not autonomous_layout or room_people.has(k) else k in room_static_contents
 			if shown:
+				if autonomous_layout and eye_surfaces.has(k):scan_finger_target(str(k))
 				var p0:Vector3=objects[k]
 				var config:Dictionary=features.get(k,{})
 				var form:Variant=config.get("visible_form",null)
@@ -1947,6 +2040,17 @@ func _process(raw_dt:float) -> void:
 				result["part"]=part
 				result["object"]=target
 				result["relation"]="near_surface"
+				endpoint_result=result
+			elif goal.get("relation")=="near_opposing_surfaces":
+				var part:=str(goal.get("part",""))
+				var side:="left" if part=="leftHand" else ("right" if part=="rightHand" else "")
+				if endpoint_result.get("state") in ["guarded","target_lost"]:
+					result=endpoint_result
+				elif enabled and not side.is_empty():
+					result=opposing_surface_effect(side,target)
+				result["part"]=part
+				result["object"]=target
+				result["relation"]="near_opposing_surfaces"
 				endpoint_result=result
 			elif enabled:
 				result=whole.endpoint_motion(goal,smoothstep(.12,.65,timer))
