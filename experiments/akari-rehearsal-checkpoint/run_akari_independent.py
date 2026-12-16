@@ -31,7 +31,7 @@ from self_direction import propose, validate, UNAVAILABLE
 from independent_experience import ExperienceIndex
 from view_memory import ViewMemory
 from body_learning import BodyLearning, numbers
-from nerva.whole_body import WholeBody, AXES
+from nerva.whole_body import WholeBody, AXES, stance_state
 from object_words import ObjectWords, lesson_input
 from outcome_evidence import evidence as outcome_evidence, for_ghost
 from object_attunement import ObjectAttunement
@@ -77,6 +77,8 @@ def observation(raw, step):
         margin=support.get('hip_support_margin_m')
         if floor and (margin is None or type(margin) in (float,int) and math.isfinite(margin) and abs(margin)<1.):
             seen['whole_support']={'floor_proxy':floor,'hip_support_margin_m':margin,'force_or_pressure':None}
+            ctx=stance_state(support.get("stance_state"))
+            if ctx is not None:seen["whole_support"]["stance_state"]=ctx
     body=raw.get('free_body')
     if isinstance(body,dict) and type(body.get('heading')) in (int,float) and math.isfinite(body['heading']):
         seen['free_body']={'heading':body['heading']}
@@ -529,6 +531,8 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                 if desk:
                     with Inbox(folder) as box:box.history(desk_project)
                     print(f"AKARI ｜ {desk_project} ｜ 同じGhostで身体とテキストが起動。",flush=True)
+                if os.environ.get("AKARI_RESTORED_ROOM_PREVIEW")=="1" and not rehearsal and not free_body:
+                    (ipc/"restore-room").touch()
                 async with CharacterPort(ipc) as port, _Body(godot, headless, ipc, world, rehearsal=rehearsal,free_body=free_body) as app:
                     heart_seq=0
                     last_free=None
@@ -551,7 +555,13 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                             'levels':heart_snapshot(ghost),'extra':extra})
                     while not stop.is_set() and not (folder/'STOP').exists() and (not cycles or step < cycles):
                         lesson=None
-                        if desk and not queued and input_waiting():
+                        if desk and os.environ.get("AKARI_RESTORED_ROOM_PREVIEW")=="1":
+                            ui=port.received.pop('object_owner_text',None)
+                            if ui and ui.get('step') in {step,step-1} and isinstance(ui.get('text'),str) and len(ui['text'])<=100:
+                                lesson=lesson_input(ui['text'].strip())
+                                if lesson is None and not queued:
+                                    queued.append({'text':"「何が見えた？」か「名前は○○だよ」で話しかけてね。"})
+                        if desk and not lesson and not queued and input_waiting():
                             entry=stream.readline()
                             if entry=="":
                                 stream=None
@@ -602,7 +612,7 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                         await take_critique()
                         if not rehearsal and command['intent']=='sense_body' and motor_mode!='off':
                             if seen.get('whole_support'):
-                                values,goal=ghost.whole.plan() if ghost.learn_body else (ghost.whole.explore(),None)
+                                values,goal=ghost.whole.plan(seen["whole_support"].get("stance_state")) if ghost.learn_body else (ghost.whole.explore(),None)
                                 command={**command,'whole_trial':values}
                                 if goal is not None:command['learning_effect_goal']=goal
                             else:

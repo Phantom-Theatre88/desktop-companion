@@ -39,6 +39,17 @@ func floor_below(position:Vector3)->Dictionary:
 	var args:=PhysicsRayQueryParameters3D.create(position+Vector3.UP*.08,position-Vector3.UP*.30,FLOOR_MASK)
 	return actor.get_world_3d().direct_space_state.intersect_ray(args)
 
+func stance_state(contact:Dictionary)->Array:
+	if not contact.has("left") or not contact.has("right"):return []
+	var hip:=point("hips")
+	var result:Array=[]
+	for side in ["left","right"]:
+		var delta:Vector3=actor.avatar.global_basis.inverse()*(point(str(side)+"Toes")-hip)
+		var floor:Dictionary=contact[side]
+		result.append_array([delta.x,delta.y,delta.z,float(floor.gap_m),
+			1. if floor.near_support else 0.])
+	return result
+
 func sample_contact()->Dictionary:
 	for axis in JOINTS:
 		if not actor.indices.has(axis[0]):return {}
@@ -74,7 +85,7 @@ func sample_contact()->Dictionary:
 		hi+=Vector2(.064,.049)
 		margin=minf(minf(hip.x-lo.x,hi.x-hip.x),minf(hip.z-lo.y,hi.y-hip.z))
 	return {"floor_proxy":contact,"hip_support_margin_m":margin,"force_or_pressure":null,
-		"available_axes":JOINTS.size()}
+		"available_axes":JOINTS.size(),"stance_state":stance_state(contact)}
 
 func finish_probe()->void:
 	if temporary_offset.length_squared()>0.:
@@ -97,11 +108,13 @@ func resolve_position(anchors:Dictionary)->Dictionary:
 	proposed/=float(candidates.size())
 	var correction:=proposed.limit_length(MAX_TRANSLATION)
 	var max_error:=0.
+	var drift:Dictionary={}
 	for side in candidates:
 		var residual:Vector3=candidates[side]-correction
+		drift[side]=residual.length()
 		max_error=maxf(max_error,residual.length())
 	return {"supported":max_error<=MAX_ANCHOR_DRIFT,"offset":correction,
-		"anchor_drift_m":max_error,"anchor_count":candidates.size()}
+		"anchor_drift_m":max_error,"anchor_drift_per_foot_m":drift,"anchor_count":candidates.size()}
 
 func explore(values:Variant,intensity:float)->Dictionary:
 	finish_probe()
@@ -137,11 +150,12 @@ func explore(values:Variant,intensity:float)->Dictionary:
 		actor.apply_constraints()
 		return {"intervened":true,"support":support1,"input_count":JOINTS.size()}
 	for i in SITES.size():
-		var v:Vector3=point(SITES[i])-before[i]
+		var v:Vector3=actor.avatar.global_basis.inverse()*(point(SITES[i])-before[i])
 		displacement.append_array([v.x,v.y,v.z])
 	return {"intervened":false,"displacement_m":displacement,"support":support1,"input_count":JOINTS.size(),
 		"root_delta_m":[correction.x,correction.y,correction.z],"support_pivot_count":solve.anchor_count,
-		"support_pivot_drift_m":solve.anchor_drift_m,"persisted_position":false}
+		"support_pivot_drift_m":solve.anchor_drift_m,"persisted_position":false,"start_stance":support0.stance_state,
+		"end_stance":support1.stance_state,"anchor_drift_per_foot_m":solve.anchor_drift_per_foot_m}
 
 func support_anchors_from_snapshot(state:Dictionary,before:Array[Vector3])->Dictionary:
 	var anchors:Dictionary={}

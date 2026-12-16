@@ -9,6 +9,34 @@ AXES=14
 EFFECTS=15
 CAP=.075
 
+def stance_state(value):
+    """Foot-to-pelvis geometry and floor contact, never inferred load."""
+    if not numbers(value,10,2.) or any(value[i] not in (0.,1.) for i in (4,9)):
+        return None
+    if any(abs(value[i])>.45 for i in (3,8)):
+        return None
+    return [round(a,5) for a in value]
+
+def stance_weight(a,b):
+    # Match support continuity first, then continuous measured geometry.
+    cost=sum(((a[i]-b[i])/.075)**2 for i in (0,1,2,5,6,7))
+    cost+=sum(((a[i]-b[i])/.023)**2 for i in (3,8))
+    cost+=2.4*sum(a[i]!=b[i] for i in (4,9))
+    return math.exp(-.5*cost)
+
+def support_receipt(start,end,drift):
+    if start is None or end is None or not isinstance(drift,dict):
+        return {}
+    active=lambda state: {side for side,i in (("left",4),("right",9)) if state[i]==1.}
+    a,b=active(start),active(end)
+    kept=a&b
+    fixed={k for k in kept if type(drift.get(k)) in (int,float) and 0.<=drift[k]<=.008}
+    return dict(start_geometric_support=sorted(a),end_geometric_support=sorted(b),
+        released_endpoints=sorted(a-b),new_endpoints=sorted(b-a),stationary_support=sorted(fixed),
+        slide_or_unverified=bool(kept-fixed),
+        support_change_candidate=bool(fixed and (a!=b)),load_transfer_confirmed=False)
+
+
 class WholeBody:
     def __init__(self, db, rng=None):
         self.db=db
@@ -17,6 +45,8 @@ class WholeBody:
         with db:
             db.execute("""CREATE TABLE IF NOT EXISTS whole_body_effects(
                 id TEXT PRIMARY KEY, inputs TEXT NOT NULL, effect TEXT NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS whole_body_stance(
+                id TEXT PRIMARY KEY, start TEXT NOT NULL, end TEXT NOT NULL)""")
 
     def count(self):
         return self.db.execute("SELECT COUNT(*) FROM whole_body_effects").fetchone()[0]
@@ -39,31 +69,39 @@ class WholeBody:
             result[k]=round(self.rng.uniform(-CAP,CAP),4)
         return result
 
-    def _mapping(self):
-        rows=self.db.execute("SELECT inputs,effect FROM whole_body_effects ORDER BY rowid").fetchall()
-        if len(rows)<8:return None
+    def _nearby(self, state):
+        items=self.db.execute("""SELECT e.inputs,e.effect,s.start FROM whole_body_effects e
+            LEFT JOIN whole_body_stance s ON e.id=s.id ORDER BY e.rowid DESC""").fetchall()
+        if state is None:
+            return [(json.loads(x),json.loads(y),1.) for x,y,z in items if z is None]
+        return [(json.loads(x),json.loads(y),w) for x,y,z in items if z is not None
+                and (w:=stance_weight(state,json.loads(z)))>=.06]
+
+    def _mapping(self, data):
+        if len(data)<8 or sum(w for _,_,w in data)<5.8:return None
         w=[[0.]*EFFECTS for _ in range(AXES)]
-        data=[(json.loads(x),json.loads(y)) for x,y in rows]
         for _ in range(36):
-            for x,y in data:
+            for x,y,weight in reversed(data):
                 active=[(i,a) for i,a in enumerate(x) if a]
-                skip=.62/(.002+sum(a*a for _,a in active))
+                skip=.62*weight/(.002+sum(a*a for _,a in active))
                 error=[o-sum(w[i][j]*a for i,a in active) for j,o in enumerate(y)]
                 for i,a in active:
                     for j,e in enumerate(error):w[i][j]+=skip*a*e
         return w
 
-    def prediction(self, command):
+    def prediction(self, command, state=None):
         if not numbers(command,AXES,CAP):return None
-        w=self._mapping()
+        w=self._mapping(self._nearby(stance_state(state)))
         return [round(sum(a*w[i][j] for i,a in enumerate(command)),5) for j in range(EFFECTS)] if w else None
 
-    def plan(self):
-        rows=self.db.execute("SELECT effect FROM whole_body_effects ORDER BY rowid DESC LIMIT 32").fetchall()
-        if len(rows)<14 or self.rng.random()<.42:return self.explore(),None
-        w=self._mapping()
+    def plan(self,state=None):
+        state=stance_state(state)
+        data=self._nearby(state)
+        if len(data)<14 or self.rng.random()<.42:return self.explore(),None
+        w=self._mapping(data)
         if not w:return self.explore(),None
-        x,y=(json.loads(row[0]) for row in self.rng.sample(rows,2))
+        rows=sorted(data[:48],key=lambda row:-row[2])[:16]
+        (_,x,_),(_,y,_)=self.rng.sample(rows,2)
         t=self.rng.uniform(.25,.75)
         goal=[round(t*a+(1.-t)*b,5) for a,b in zip(x,y)]
         rate=.55/(.002+sum(v*v for row in w for v in row))
@@ -85,22 +123,39 @@ class WholeBody:
         if (physical.get('intervened') is not False or not numbers(actual,EFFECTS,.18)
                 or math.hypot(*command)<.014):
             return None
-        predicted=self.prediction(command)
+        start_ctx=stance_state(physical.get('start_stance'))
+        end_ctx=stance_state(physical.get('end_stance'))
+        if (start_ctx is None)!=(end_ctx is None):
+            return None
+        predicted=self.prediction(command,start_ctx)
+        support_change=support_receipt(start_ctx,end_ctx,physical.get("anchor_drift_per_foot_m"))
         pelvis=physical.get('root_delta_m')
         drift=physical.get('support_pivot_drift_m')
         pivots=physical.get('support_pivot_count')
         if not (numbers(pelvis,3,.06) and type(drift) in (float,int) and 0<=drift<=.034
-                and type(pivots) is int and 1<=pivots<=2 and physical.get('persisted_position') is False):
+                and type(pivots) is int and 1<=pivots<=2 and type(physical.get('persisted_position')) is bool):
             return None
+        if physical['persisted_position']:
+            start,end=physical.get('start_origin_m'),physical.get('end_origin_m')
+            if (not numbers(start,3,100.) or not numbers(end,3,100.)
+                    or math.dist([b-a for a,b in zip(start,end)],pelvis)>.0005):
+                return None
         saved=False
         if train:
             with self.db:
                 saved=self.db.execute("INSERT OR IGNORE INTO whole_body_effects VALUES (?,?,?)",
                     (token,json.dumps(command),json.dumps(actual))).rowcount==1
+                if saved and start_ctx is not None:
+                    self.db.execute("INSERT INTO whole_body_stance VALUES (?,?,?)",
+                                    (token,json.dumps(start_ctx),json.dumps(end_ctx)))
                 self.db.execute("""DELETE FROM whole_body_effects WHERE rowid IN
                     (SELECT rowid FROM whole_body_effects ORDER BY rowid DESC LIMIT -1 OFFSET 160)""")
+                self.db.execute("DELETE FROM whole_body_stance WHERE id NOT IN (SELECT id FROM whole_body_effects)")
         anchor=dict(root_delta_m=pelvis,support_pivot_drift_m=drift,support_pivot_count=pivots,
-                    persisted_position=False)
+                    persisted_position=physical['persisted_position'],**support_change)
+        if start_ctx is not None:anchor["measured_stance_conditioning"]=True
+        if physical['persisted_position']:
+            anchor.update(start_origin_m=start,end_origin_m=end)
         return {'intervened':False,'saved':saved,'inputs':command,'observed_m':actual,'support_geometry':anchor,
                 'prediction_m':predicted,'learned_samples':self.count()}
 

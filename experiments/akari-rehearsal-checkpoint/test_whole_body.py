@@ -58,6 +58,8 @@ class WholeBodyTest(unittest.IsolatedAsyncioTestCase):
             self.assertGreater(max(shifts,default=0.),.007)
             self.assertLessEqual(max(drifts,default=0.),.034)
             self.assertTrue(all(x["support_geometry"]["persisted_position"] is False for x in valid))
+            self.assertTrue(all(x["support_geometry"]["measured_stance_conditioning"] for x in valid))
+            self.assertTrue(all(not x["support_geometry"]["load_transfer_confirmed"] for x in valid))
             self.assertTrue(any(v>.002 for v in moved[3:6]))
             self.assertTrue(any(v>.002 for v in moved[6:9]))
             self.assertTrue(any(v>.002 for v in moved[9:12]))
