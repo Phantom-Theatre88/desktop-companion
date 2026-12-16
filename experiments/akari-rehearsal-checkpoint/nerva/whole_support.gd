@@ -152,7 +152,17 @@ func explore(values:Variant,intensity:float)->Dictionary:
 	for i in SITES.size():
 		var v:Vector3=actor.avatar.global_basis.inverse()*(point(SITES[i])-before[i])
 		displacement.append_array([v.x,v.y,v.z])
+	# Read the applied local rotation after rig constraints; never echo the inputs.
+	# A quaternion represents the actual combined rotation of a multi-axis bone.
+	var joint_delta:Dictionary={}
+	for channel in JOINTS:
+		var key:String=channel[0]
+		if joint_delta.has(key):continue
+		var b:int=actor.indices[key]
+		var q:Quaternion=(base[b].inverse()*actor.rig.get_bone_pose_rotation(b)).normalized()
+		joint_delta[key]=[q.x,q.y,q.z,q.w]
 	return {"intervened":false,"displacement_m":displacement,"support":support1,"input_count":JOINTS.size(),
+		"joint_rotation_delta":joint_delta,
 		"root_delta_m":[correction.x,correction.y,correction.z],"support_pivot_count":solve.anchor_count,
 		"support_pivot_drift_m":solve.anchor_drift_m,"persisted_position":false,"start_stance":support0.stance_state,
 		"end_stance":support1.stance_state,"anchor_drift_per_foot_m":solve.anchor_drift_per_foot_m}
@@ -163,4 +173,3 @@ func support_anchors_from_snapshot(state:Dictionary,before:Array[Vector3])->Dict
 	if contacts.get("left",{}).get("near_support",false):anchors.left=before[3]
 	if contacts.get("right",{}).get("near_support",false):anchors.right=before[4]
 	return anchors
-
