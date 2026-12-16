@@ -408,6 +408,8 @@ const HandContact=preload("res://nerva/hand_contact.gd")
 var hand_contact_samples:Dictionary={}
 const FingerTargets=preload("res://nerva/observed_finger_targets.gd")
 const FingerPads=preload("res://nerva/finger_contact_pads.gd")
+const ObjectContact=preload("res://nerva/object_contact_sensor.gd")
+var hand_watch:Dictionary={}
 const EYE_QUERY_LAYER:=131072
 var eye_surfaces:Dictionary={}
 var eye_recent:Dictionary={}
@@ -1043,6 +1045,44 @@ func setup_eye_surfaces()->void:
 		pads.set_physics_process(false)
 		local_finger_pads[side]=pads
 
+## A scene may supply a physical prop with the observed mesh underneath it
+## and live fingerprint pads. Visual-only markers never become physical props.
+## This observer never enables pads or adds constraints/forces to either body.
+func update_physical_hand_watch()->void:
+	var goal:Dictionary=received.get("endpoint_effect",{})
+	var key:=str(received.get("object",""))
+	var action:=str(received.get("id",""))
+	var side:="left" if goal.get("part")=="leftHand" else ("right" if goal.get("part")=="rightHand" else "")
+	var marker:MeshInstance3D=object_markers.get(key)
+	var source:ObjectContact=marker.get_parent() as ObjectContact if is_instance_valid(marker) else null
+	var pads:FingerPads=local_finger_pads.get(side)
+	if (phase!=2 or link_down or not motor_on or not body_on or received.get("intent")!="body_effect"
+			or goal.get("relation") not in ["near_surface","near_opposing_surfaces"]
+			or not is_instance_valid(source) or source.get_meta("observed_id","")!=key
+			or not is_instance_valid(pads) or not pads.is_physics_processing() or not pads.ready_sample
+			or not marker.is_visible_in_tree() or not object_is_visible(key,true)):
+		clear_physical_hand_watch()
+		return
+	if (hand_watch.get("source")==source and hand_watch.get("action")==action
+			and hand_watch.get("key")==key and hand_watch.get("step")==step):return
+	clear_physical_hand_watch()
+	if source.watch(action,key,side,pads.thumb,pads.index):
+		hand_watch={"source":source,"action":action,"key":key,"step":step}
+
+func clear_physical_hand_watch()->void:
+	var source:ObjectContact=hand_watch.get("source")
+	if is_instance_valid(source):source.clear_watch()
+	hand_watch.clear()
+
+func physical_hand_sample()->Dictionary:
+	if link_down or not motor_on or not body_on or endpoint_result.get("state") in ["guarded","target_lost"]:
+		return {}
+	var source:ObjectContact=hand_watch.get("source")
+	if not is_instance_valid(source) or hand_watch.get("step")!=step:return {}
+	var sample:=source.receipt(hand_watch.action,hand_watch.key)
+	if not sample.is_empty():sample["step"]=step
+	return sample
+
 func scan_finger_target(key:String)->Array:
 	eye_current.erase(key)
 	if not eye_surfaces.has(key) or not object_is_visible(key,true):
@@ -1420,6 +1460,7 @@ func _process(raw_dt:float) -> void:
 	var dt:=minf(raw_dt,.05)
 	poll_socket()
 	if autonomous_layout:
+		update_physical_hand_watch()
 		advance_room_prop(dt)
 		for key in room_people:
 			if object_markers.has(key):object_markers[key].visible=room_seconds<float(room_people[key].until_s)
@@ -2366,7 +2407,8 @@ func _process(raw_dt:float) -> void:
 					"settled_s":room_prop_settled_at,"contact":room_prop_contact_observed}
 					if room_prop_blocked_at>=0. else {}},
 				"free_motion":free_readback,"body_feedback":body_feedback_rows.duplicate(true),"scope_outcome":scope_outcome,"unfamiliar_outcome":unfamiliar_outcome,"partner_outcome":partner_outcome,"revision_readback":seen_revision,"motor":physical,"locomotion":locomotion,"reflex":reflex.duplicate(true),"cart_gaze":gaze,"step":step,"id":received.id,"object":target,"world_status":status,
-				"endpoint_result":endpoint_result,"hand_contact_samples":hand_contact_samples.values(),"step_readback":step_readback,
+				"endpoint_result":endpoint_result,"hand_contact_samples":hand_contact_samples.values(),"physical_hand_sample":physical_hand_sample(),
+				"finish_physics_frame":Engine.get_physics_frames(),"step_readback":step_readback,
 				"joint_sense_result":joint_sense_result if motor_on and body_on else {},
 				"viewpoint":viewpoint, "whole_sample":whole_sample if motor_on and body_on else {}, "body_sample":body_sample if motor_on and body_on else {},"inspection_view":inspection_view,"inspected_optics":optical_features(target) if status=="observed" and str(received.intent)=="inspect" else {},
 				"inspected_detail":("marks_in_range" if approach.detail_at(objects[DETAIL_ITEM]) else "marks_out_of_range") if autonomous_layout and target==DETAIL_ITEM and status=="observed" and str(received.intent)=="inspect" else null,

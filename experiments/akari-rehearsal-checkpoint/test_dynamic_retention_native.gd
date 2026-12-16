@@ -48,6 +48,7 @@ func run()->void:
 		return
 	await steps(26)
 	var table_receipt:=load.receipt("lift-fixture","box")
+	print("NATIVE_TOUCH_JSON ",JSON.stringify(table_receipt))
 	print("OPPOSING_WITHOUT_LIFT ",table_receipt," position ",load.position," thumbs ",thumb.position," ",index.position)
 	if table_receipt.get("retention",{}).get("state")=="lifted_with_fingers_only":
 		quit(3)
@@ -71,6 +72,7 @@ func run()->void:
 		await physics_frame
 	await steps(20)
 	var stationary:=load.receipt("lift-fixture","box")
+	print("NATIVE_HELD_JSON ",JSON.stringify(stationary))
 	print("HELD_AFTER_LOWERING ",stationary)
 	if stationary.get("retention",{}).get("state")!="lifted_with_fingers_only":
 		quit(6)
@@ -82,6 +84,7 @@ func run()->void:
 		await physics_frame
 		var frame:=load.receipt("lift-fixture","box")
 		if frame.get("retention",{}).get("state")=="separated_and_fell":released=frame
+	print("NATIVE_LOSS_JSON ",JSON.stringify(released))
 	print("LOAD_RELEASED ",released)
 	if released.is_empty() or float(released.retention.fall_m)<.012:
 		quit(5)

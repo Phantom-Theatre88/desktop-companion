@@ -103,7 +103,7 @@ def formulate(engine, packet):
         # A former request or method is not a new instruction. Retain only
         # the bodily outcome here; the former purpose is separate context.
         previous=packet.get("previous_body") or {}
-        evidence["previous_body"]={k:previous[k] for k in ("world_status","intent_effect") if k in previous}
+        evidence["previous_body"]={k:previous[k] for k in ("world_status","intent_effect","physical_hand_evidence") if k in previous}
         instruction+=(
             " There is no new order. The previous attempt is over. Describe what you yourself want given the new scene. "
             "Do not quote a prior instruction or speak on behalf of the person who called."

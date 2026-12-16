@@ -296,3 +296,53 @@ def hand_contact_readback(command, body, seen, intervention):
         state="surface_proxy" if abs(gap)<=.006 else ("penetrating" if gap<0. else "separated")
         result.append({"object":row["object"],"part":side,"gap_m":gap,"state":state,"force_n":None})
     return result
+
+def physical_hand_readback(command, body, intervention):
+    """Evidence for the active observed object, not credit for the intended act."""
+    goal=mapping(command.get("endpoint_effect"))
+    side={"leftHand":"left","rightHand":"right"}.get(goal.get("part"))
+    target=command.get("object")
+    if (not target or side is None or command.get("intent")!="body_effect"
+            or goal.get("relation") not in ("near_surface","near_opposing_surfaces")
+            or intervention!="none_reported" or body.get("constraints_ok") is not True
+            or any(body.get(k)!=command.get(k) for k in ("id","step","object"))):
+        return None
+    row=mapping(body.get("physical_hand_sample"))
+    if (row.get("action"),row.get("object"),row.get("side"),row.get("step"))!=(command.get("id"),target,side,command.get("step")):
+        return None
+    frame,row_step=row.get("physics_frame"),row.get("step")
+    stamp=body.get("finish_physics_frame")
+    if not all(type(x) is int for x in (frame,stamp,row_step)) or frame<1 or not 0<=stamp-frame<=4:
+        return None
+    a,b=row.get("thumb_contact"),row.get("index_contact")
+    if type(a) is not bool or type(b) is not bool:
+        return None
+    state=row.get("state")
+    if state not in ("unconfirmed","opposing_contact","contact_uncertain","opposition_lost"):
+        return None
+    if state=="opposing_contact" and not (a and b):
+        return None
+    retention=mapping(row.get("retention"))
+    holding=retention.get("state")
+    effect={"object":target,"side":side,"thumb_contact":a,"index_contact":b,"opposition":state,
+            "retention":"unverified"}
+    if holding=="lifted_with_fingers_only":
+        others=retention.get("other_contacts")
+        lift,pair,drift=(retention.get(k) for k in ("lift_m","pair_lift_m","drift_m"))
+        # A maintained hold can be below the original height after lowering.
+        if (state!="opposing_contact" or type(others) is not int or others!=0
+                or measured(lift,-2,2) is None or measured(pair,-2,2) is None
+                or measured(drift,0,.007) is None):
+            return None
+        effect.update(retention=holding,lift_m=round(lift,4))
+    elif holding=="separated_and_fell":
+        fall=retention.get("fall_m")
+        # The native sensor latches the event; it need not describe current contact.
+        if measured(fall,.012,3) is None:
+            return None
+        effect.update(retention=holding,fall_m=round(fall,4))
+    elif holding in ("relative_slip","external_contact_while_held"):
+        effect["retention"]=holding
+    elif holding!="unverified":
+        return None
+    return effect
