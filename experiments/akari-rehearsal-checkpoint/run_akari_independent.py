@@ -30,7 +30,7 @@ from embodied_ghost import EmbodiedGhost
 from ghost_clock import wall_ms
 from ghost_goals import Focus
 from self_direction import propose, validate, UNAVAILABLE
-from nerva.open_intent import OwnIntent, bind as bind_own_intent, formulate as formulate_own_intent, formulate_body_request
+from nerva.open_intent import OwnIntent, bind as bind_own_intent, formulate as formulate_own_intent, formulate_body_request, blocked_evidence
 from nerva.step_evidence import step_effect
 from nerva.speaker_evidence import speaker_effect
 from independent_experience import ExperienceIndex
@@ -229,8 +229,12 @@ class IndependentGhost(EmbodiedGhost):
             self.focus=None
             # A neutral transport frame keeps Godot's observations flowing.
             # Not an AKARI-chosen wait; the receipt keeps the attempted method.
+            record=intent.receipt(state)
+            blocked=blocked_evidence(intent,state,seen)
+            if blocked is not None:
+                record['block_evidence']=blocked
             return {'intent':'wait','object':'','choice_source':'nerva_handoff',
-                    'purpose':intent.purpose or '', 'intent_handoff':intent.receipt(state)}
+                    'purpose':intent.purpose or '', 'intent_handoff':record}
         if guard['intent'] in {'sleep','drowsy','protective_hold','cart_avoid','cart_watch'}:
             return {**guard,'choice_source':'ghost_internal_priority',
                     'intent_handoff':intent.receipt('guard_intervened')}

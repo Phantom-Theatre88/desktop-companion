@@ -6,7 +6,7 @@ import unittest
 from run_akari_independent import IndependentGhost, accept, decide, observation
 from brain_thought_local import BrainEngine, InvalidBrainReview
 from nerva.ollama_local import schema_for
-from nerva.open_intent import GRAMMAR, OwnIntent, bind
+from nerva.open_intent import GRAMMAR, OwnIntent, bind, formulate
 
 
 class Brain:
@@ -118,6 +118,47 @@ class HandoffTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(command["intent"],"wait")
             self.assertEqual(command["intent_handoff"]["state"],"human_safety_hold")
             ghost.memory.close()
+
+    async def test_unexecuted_feedback_names_evidence_and_never_lends_authority(self):
+        class Model(Brain):
+            def request(self,path,data,timeout):
+                self.calls.append(data)
+                return {"content":json.dumps({"purpose":"See what I can learn from this surface.",
+                    "method":"I will sit on surface-3.", "effect":
+                    {"part":"surface-3","target":"surface-3","relation":"sit"}})}
+        with tempfile.TemporaryDirectory() as d:
+            ghost=IndependentGhost(Path(d)/"ghost.sqlite3")
+            self.addCleanup(ghost.memory.close)
+            brain=Model(None)
+            seen=self.room(0)
+            seen["visible"][0]["kind"]="surface"
+            command=await decide(ghost,brain,seen,None,"reject")
+            prior=accept(ghost,{"id":"reject","step":0,"object":"","constraints_ok":True,
+                                  "world_status":"idle"},command)
+            evidence=prior["intent_handoff"]["block_evidence"]
+            self.assertTrue(evidence["currently_seen"])
+            self.assertEqual(evidence["bearing_weight"],"not_measured")
+            self.assertIn("object_id_used_as_own_body_part",evidence["faults"])
+            self.assertFalse(evidence["attempted"])
+            self.assertIsNone(prior["verb"])
+            reopened=IndependentGhost(Path(d)/"ghost.sqlite3")
+            self.addCleanup(reopened.memory.close)
+            command=await decide(reopened,brain,self.room(1),reopened.last_body,"decide")
+            self.assertIn("previous_unexecuted_intention",brain.calls[-1]["prompt"])
+            self.assertIn("bearing_weight",brain.calls[-1]["prompt"])
+            self.assertEqual(command["object"],"")
+            self.assertEqual(command["choice_source"],"nerva_handoff")
+
+    def test_external_request_is_not_reintroduced_as_self_intention(self):
+        brain=Brain(None)
+        prior={"world_status":"method_not_supported","intent_handoff":{
+            "kim_request":"private previous request","method":"old translation",
+            "block_evidence":{"room":"room-a","attempted":False,"faults":["method_not_supported"]}}}
+        formulate(brain,{"previous_body":prior,"place":"room-a"})
+        prompt=brain.calls[-1]["prompt"]
+        self.assertIn("previous_unexecuted_intention",prompt)
+        self.assertNotIn("private previous request",prompt)
+        self.assertNotIn("old translation",prompt)
 
     def test_literal_orientation_keeps_target_and_never_substitutes(self):
         brain=lambda m: OwnIntent("I want to look.",m)

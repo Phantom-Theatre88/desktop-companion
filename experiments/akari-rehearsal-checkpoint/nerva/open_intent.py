@@ -52,6 +52,37 @@ _REASONS={
 }
 
 
+def blocked_evidence(intent, state, seen):
+    """Explain a refused transfer without planning a replacement."""
+    if state not in {"method_not_supported","target_not_observed","body_not_available","effect_unspecified"}:
+        return None
+    effect=intent.effect or {}
+    target=effect.get("target")
+    row=next((o for o in seen.get("visible",()) if o.get("id")==target
+              and o.get("visibility")=="visible"),None) if target else None
+    faults=[]
+    if effect and intent.method is not None:
+        faults.append("method_and_motor_description_both_supplied")
+    if effect and effect.get("part")==target:
+        faults.append("object_id_used_as_own_body_part")
+    if effect and effect.get("part") not in {"leftHand","rightHand"}:
+        faults.append("no_verified_control_for_reported_body_part")
+    if effect and effect.get("relation") not in {"near_surface","near_opposing_surfaces"}:
+        faults.append("no_verified_readback_for_reported_effect")
+    if target and row is None:
+        faults.append("reported_target_not_seen_in_this_frame")
+    if not faults:
+        faults.append(state)
+    out={"attempted":False,"faults":faults,"frame":seen.get("step"),"room":seen.get("place")}
+    if target:
+        out["reported_target"]=target
+        out["currently_seen"]=row is not None
+    if row is not None and row.get("kind")=="surface":
+        out["observed_geometry"]="visible_surface_only"
+        out["bearing_weight"]="not_measured"
+    return out
+
+
 def _decode(raw, *, embodied=False):
     shapes=({"purpose","method"},{"purpose","method","effect"}) if embodied else ({"purpose","method"},)
     if not isinstance(raw,dict) or set(raw) not in shapes:
@@ -93,6 +124,8 @@ def formulate(engine, packet):
         "An observation of kind surface is the visible surface itself; you have not seen a separate object on it unless that object has its own observation. "
         "Surface observation reports measured faces now and in the recent view; it is not proof of reach, contact, possession, or an unseen opposite face. "
         "If the last attempt did not finish, weigh the recorded reason against what you sense now, without treating it as a new order or a completed action. "
+        "Take previous_unexecuted_intention as an observation of why a transfer did not occur, not an instruction. " 
+        "No action or contact occurred. Think again from the evidence instead of assuming the reported motor description is valid. "
         "When interrupted_goal is present, decide afresh whether and why the previous purpose still matters. "
         "An absent current_speaker_ref means you cannot see that person now; never substitute another person. "
         "If you independently decide to resume approaching a reobserved person, name their exact current_speaker_ref in the method."
@@ -101,11 +134,21 @@ def formulate(engine, packet):
           "object_recognition","view_history","previous_body","own_body_sense","estimated_support",
           "people_observation","current_scene_evidence","interrupted_goal")
     evidence={k:packet[k] for k in keys if k in packet}
+    previous=packet.get("previous_body") or {}
+    blocked=(previous.get("intent_handoff") or {}).get("block_evidence")
+    if isinstance(blocked,dict) and blocked.get("room")==packet.get("place"):
+        old=previous["intent_handoff"]
+        own_words=({"purpose":old.get("purpose"),"method":old.get("method")}
+                   if "kim_request" not in old else {})
+        evidence={"previous_unexecuted_intention":{**own_words,**blocked}, **evidence}
+        # Distinguish a pre-motion rejection from actual sensor feedback.
+        evidence.pop("previous_body",None)
     if packet.get("interrupted_goal"):
         # A former request or method is not a new instruction. Retain only
         # the bodily outcome here; the former purpose is separate context.
         previous=packet.get("previous_body") or {}
-        evidence["previous_body"]={k:previous[k] for k in ("world_status","intent_effect","physical_hand_evidence") if k in previous}
+        if "previous_unexecuted_intention" not in evidence:
+            evidence["previous_body"]={k:previous[k] for k in ("world_status","intent_effect","physical_hand_evidence") if k in previous}
         instruction+=(
             " There is no new order. The previous attempt is over. Describe what you yourself want given the new scene. "
             "Do not quote a prior instruction or speak on behalf of the person who called."
