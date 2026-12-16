@@ -202,7 +202,7 @@ class Contract(unittest.TestCase):
             self.assertIsNotNone(BrainDouble.calls[3]['previous_body'])
             for call in BrainDouble.calls:
                 ids={o['id'] for o in call['visible']}
-                self.assertTrue(ids.issubset({'paper','lamp','fixture_label','item_a','item_b'}),ids)
+                self.assertTrue(ids.issubset({'paper','lamp','fixture_label','item_a','item_b','room-moving-shape'}),ids)
             self.assertFalse(any(folder.rglob('practice-scenes.json')))
             with Inbox(folder) as box:
                 self.assertIn('搬入は14時', box.read(work_id)['result'])

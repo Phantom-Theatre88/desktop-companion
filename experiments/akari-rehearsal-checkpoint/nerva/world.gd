@@ -416,6 +416,84 @@ var world_beat:int=-1
 var open_room:="workroom"
 var open_layout:=false
 var autonomous_layout:=false
+const ROOM_PROP:="room-moving-shape"
+var room_prop:MeshInstance3D
+var room_static_contents:Array=["paper","lamp",DETAIL_ITEM,"item_a","item_b"]
+var room_seconds:=0.
+var room_first_move:=10.
+var room_crossing:=3.
+var room_center_hold:=2.2
+var room_prop_z:=.73
+var room_prop_velocity:=0.
+var room_prop_contact_observed:=false
+var room_prop_blocked_at:=-1.
+var room_prop_settled_at:=-1.
+var room_prop_observed:Dictionary={}
+const ROOM_PROP_EXTENT:=Vector3(.34,.30,.26)
+
+func make_room_prop()->void:
+	room_prop=MeshInstance3D.new()
+	var mesh:=BoxMesh.new()
+	mesh.size=ROOM_PROP_EXTENT
+	var mat:=StandardMaterial3D.new()
+	mat.albedo_color=Color("#90785a")
+	mesh.material=mat
+	room_prop.mesh=mesh
+	room_prop.position=Vector3(-1.78,.15,room_prop_z)
+	room_prop.hide()
+	add_child(room_prop)
+	objects[ROOM_PROP]=room_prop.position
+	object_markers[ROOM_PROP]=room_prop
+
+func advance_room_prop(dt:float)->void:
+	if not room_prop:return
+	room_seconds+=dt
+	var elapsed:=room_seconds-room_first_move
+	var t:=fposmod(maxf(elapsed,0.),24.)
+	var half:=room_crossing*.5
+	var x:=-1.78
+	if t<half:
+		x=lerpf(-1.78,0.,t/half)
+	elif t<half+room_center_hold:
+		x=0.
+	else:
+		x=lerpf(0.,1.78,clampf((t-half-room_center_hold)/half,0.,1.))
+	# The far side of the room is outside this observation window; no teleport
+	# across the visible lane when the visit ends.
+	var show_now:=elapsed>=0. and t<room_crossing+room_center_hold
+	room_prop_velocity=(x-room_prop.position.x)/maxf(dt,.001) if show_now and room_prop.visible else 0.
+	room_prop.position.x=x
+	room_prop.visible=show_now
+	objects[ROOM_PROP]=room_prop.position
+
+func room_prop_visual()->Dictionary:
+	if not room_prop or not room_prop.visible:return {}
+	var v:=room_prop.position-avatar.position
+	var distance:=Vector2(v.x,v.z).length()
+	if v.z<.035 or distance>2.5 or absf(atan2(v.x,v.z))>1.12:return {}
+	return {"id":ROOM_PROP,"kind":"item","visibility":"visible","distance":snappedf(distance,.01),
+		"brightness":.53,"relative_m":[snappedf(v.x,.01),snappedf(v.y,.01),snappedf(v.z,.01)],
+		"bearing_rad":atan2(v.x,v.z),"meaning_unknown":true,
+		"observed_lateral_speed_m_s":snappedf(room_prop_velocity,.01),
+		"optics":{"shape":"rectangular","extent_cm":[34,30,26],"color":"90785a"}}
+
+func room_prop_blocks_path(predict:=false)->bool:
+	if not room_prop or not room_prop.visible:return false
+	var near_z:=room_prop.position.z-ROOM_PROP_EXTENT.z*.5-.17
+	var far_z:=room_prop.position.z+ROOM_PROP_EXTENT.z*.5+.17
+	var body_z:=avatar.position.z
+	var going_to:=float(objects[DETAIL_ITEM].z)-.45
+	if far_z<body_z or near_z>going_to:return false
+	var radius:=ROOM_PROP_EXTENT.x*.5+.25
+	var side:=room_prop.position.x-avatar.position.x
+	var next:=side+(room_prop_velocity*.30 if predict else 0.)
+	return minf(side,next)<=radius and maxf(side,next)>=-radius
+
+func room_prop_contacts_body()->bool:
+	if not room_prop or not room_prop.visible:return false
+	var v:=room_prop.position-avatar.position
+	return absf(v.x)<ROOM_PROP_EXTENT.x*.5+.13 and absf(v.z)<ROOM_PROP_EXTENT.z*.5+.09
+
 var os_rehearsal:=false
 const FreeMotor=preload("res://nerva/free_motor.gd")
 var os_free:=false
@@ -650,6 +728,18 @@ func _ready() -> void:
 			get_tree().quit(8)
 			return
 		ledger=data
+		if autonomous_layout:
+			# Geometry and timing, not an instruction to the actor. Optional
+			# settings also let the same regular room be tested reproducibly.
+			var ambient:Dictionary=ledger.get("room_motion",{}) if ledger.get("room_motion") is Dictionary else {}
+			room_first_move=clampf(float(ambient.get("first_move_s",8.+int(ledger.seed)%4)),0.,60.)
+			room_crossing=clampf(float(ambient.get("crossing_s",3.)),.70,8.)
+			room_center_hold=clampf(float(ambient.get("center_hold_s",2.2)),.15,10.)
+			room_prop_z=clampf(float(ambient.get("depth_m",.73)),.46,1.20)
+			var requested:Variant=ambient.get("static_items")
+			if requested is Array:
+				room_static_contents=room_static_contents.filter(func(x):return x in requested)
+			make_room_prop()
 		frozen_review=frozen_review or bool(ledger.get("frozen_review",false))
 		thought_trial=bool(ledger.get("thought_experiment",false))
 		brain_learning=bool(ledger.get("brain_learning",false))
@@ -806,6 +896,7 @@ func _ready() -> void:
 				save_profile()
 		)
 	for key in objects:
+		if key==ROOM_PROP:continue
 		if not view_only and (not autonomous_layout or key not in ["item_a","item_b"]):continue
 		var marker:=MeshInstance3D.new()
 		var ball:=SphereMesh.new()
@@ -847,7 +938,7 @@ func _ready() -> void:
 		add_child(marker)
 		object_markers[key]=marker
 func optical_features(key:String)->Dictionary:
-	if not autonomous_layout or key not in ["item_a","item_b"]:return {}
+	if not autonomous_layout or key not in ["item_a","item_b",ROOM_PROP]:return {}
 	var marker:MeshInstance3D=object_markers.get(key)
 	if marker==null or not marker.mesh is BoxMesh:return {}
 	var box:=marker.mesh as BoxMesh
@@ -909,7 +1000,7 @@ func advance_world() -> void:
 func object_is_visible(key:String,mid_motion:=false)->bool:
 	if os_free:return free_visitor_visible if key=="visitor" else key in [DETAIL_ITEM,"障害物"]
 	if autonomous_layout:
-		return key in ["paper","lamp",DETAIL_ITEM,"item_a","item_b"]
+		return not room_prop_visual().is_empty() if key==ROOM_PROP else key in room_static_contents
 	if not unfamiliar_mode.is_empty():
 		if key==DETAIL_ITEM:return not (unfamiliar_mode=="unfamiliar-revoked" and unfamiliar_changed)
 		if key=="visitor":return true
@@ -1124,6 +1215,7 @@ func visible_visitor_in_lane(x:float,ahead:float)->bool:
 	return absf(x)<.48 and ahead>-.04
 
 func aisle_clear(mid_motion:bool)->bool:
+	if autonomous_layout:return not room_prop_blocks_path(mid_motion)
 	if not encounter_mode.is_empty():
 		return encounter_sample.get("effect","")!="shared_space_interrupted"
 	if tick_cart() or withdrawal!=null and withdrawal.moving:return false
@@ -1134,6 +1226,7 @@ func aisle_clear(mid_motion:bool)->bool:
 func _process(raw_dt:float) -> void:
 	var dt:=minf(raw_dt,.05)
 	poll_socket()
+	if autonomous_layout:advance_room_prop(dt)
 	if os_free:tick_free_environment()
 	update_free_critique()
 	if heart_hud:
@@ -1202,7 +1295,7 @@ func _process(raw_dt:float) -> void:
 		if not encounter_mode.is_empty():encounter_sample=encounter_now(0.)
 		var percepts:Array=[]
 		for k in objects:
-			if k==CART:continue
+			if k in [CART,ROOM_PROP]:continue
 			var shown:=object_is_visible(str(k))
 			if view_only:
 				object_markers[k].visible=shown
@@ -1249,6 +1342,8 @@ func _process(raw_dt:float) -> void:
 		if world_layout.begins_with("custom"):place=str(custom_world.place)
 		if open_layout:place=open_room
 		if not encounter_room.is_empty():place=encounter_room
+		var room_visual:=room_prop_visual()
+		if not room_visual.is_empty():percepts.append(room_visual)
 		if new_cart_notice():
 			var noticed:=cart_perception()
 			percepts.append(noticed)
@@ -1269,6 +1364,10 @@ func _process(raw_dt:float) -> void:
 			daily_motion_observed_at=0.
 			daily_motion_revision={}
 			daily_motion_guard=false
+			room_prop_contact_observed=false
+			room_prop_blocked_at=-1.
+			room_prop_settled_at=-1.
+			room_prop_observed={}
 			if ledger.get("scope_debug",false):printerr("scope-debug intent ", step, " ", received.get("intent",""))
 			training_plan=received.get("motor_practice",{})
 			var options:Dictionary=training_plan.get("settings",{})
@@ -1500,7 +1599,10 @@ func _process(raw_dt:float) -> void:
 			var permitted_path:=path_visible and not new_cart_notice() and aisle_clear(true)
 			if autonomous_layout and not os_rehearsal and approaching:
 				var target_seen:bool=objects.has(target) and object_is_visible(target,true)
-				var sight_key:="%s:%s"%[str(target_seen),str(permitted_path)]
+				var observed_prop:=room_prop_visual()
+				if not observed_prop.is_empty() and room_prop_blocks_path(true):
+					room_prop_observed=observed_prop.duplicate(true)
+				var sight_key:="%s:%s:%s"%[str(target_seen),str(permitted_path),str(not observed_prop.is_empty())]
 				if daily_motion_key!=sight_key and daily_motion_seq<12:
 					daily_motion_key=sight_key
 					daily_motion_seq+=1
@@ -1508,12 +1610,19 @@ func _process(raw_dt:float) -> void:
 					write("motion_percept",{"step":step,"id":received.id,"seq":daily_motion_seq,
 						"target":target,"target_visible":target_seen,"route_clear":permitted_path,
 						"observed_s":timer,"is_moving":approach.moving,
-						"traveled_m":approach.body_position().z-approach.started_z})
+						"traveled_m":approach.body_position().z-approach.started_z,
+						"observed_prop":observed_prop})
 				var changed:Variant=read("daily_motion_revision")
 				if daily_motion_revision.is_empty() and changed is Dictionary and changed.get("id")==received.id and int(changed.get("step",-1))==step and int(changed.get("seq",-1))==daily_motion_seq and changed.get("action") in ["observe","withdraw"]:
 					daily_motion_revision={"action":changed.action,"applied_s":timer,"observed_s":daily_motion_observed_at,"seq":daily_motion_seq,"while_moving":approach.moving}
+					var chosen:=str(changed.get("observed_target",""))
+					if changed.action=="observe" and objects.has(chosen) and object_is_visible(chosen,true):
+						daily_motion_revision["observed_target"]=chosen
 				if approach.moving and not permitted_path and daily_motion_revision.is_empty():
 					daily_motion_guard=true
+				if approach.moving and room_prop_blocks_path(true) and room_prop_blocked_at<0.:
+					room_prop_blocked_at=timer
+				room_prop_contact_observed=room_prop_contact_observed or room_prop_contacts_body()
 				permitted_path=permitted_path and daily_motion_revision.is_empty()
 			if not scope_mode.is_empty() and unfamiliar_changed and scope_mode.ends_with("withdrawn") and approach.moving and action!="retreat":
 				# Keep the physical guard independent. Report if it had to intervene
@@ -1528,6 +1637,8 @@ func _process(raw_dt:float) -> void:
 				body_blocked_motion={"path_at_braking":"occupied","object_observed":"person",
 					"brake_at_s":timer,"pre_speed_m_s":body_last_speed,"pre_z_m":before_hip_z}
 			approach.update(dt,motor_on and body_on,permitted_path and action not in ["yield","respond","retreat","observe","pause"])
+			if room_prop_blocked_at>=0. and not approach.moving and room_prop_settled_at<0.:
+				if approach.driver!=null and approach.driver.stationary():room_prop_settled_at=timer
 			var after_hip_z:float=approach.base_z+float(approach.driver.travel) if approach.driver!=null else avatar.position.z
 			var measured_speed:=absf(after_hip_z-before_hip_z)/maxf(.001,dt)
 			if body_moving_before and not approach.moving and not body_blocked_motion.is_empty() and motor_on and body_on:
@@ -1830,7 +1941,10 @@ func _process(raw_dt:float) -> void:
 				"guard_intervened":scope_guard,"body_revision":action}
 			if coupled_rehearsal:seen_revision["same_scene"]=coupled_history.duplicate(true)
 			write("finish",{"daily_motion":{"observations":daily_motion_seq,
-				"revision":daily_motion_revision,"guard":daily_motion_guard},
+				"revision":daily_motion_revision,"guard":daily_motion_guard,
+				"room_prop":{"observed":room_prop_observed,"block_s":room_prop_blocked_at,
+					"settled_s":room_prop_settled_at,"contact":room_prop_contact_observed}
+					if room_prop_blocked_at>=0. else {}},
 				"free_motion":free_readback,"body_feedback":body_feedback_rows.duplicate(true),"scope_outcome":scope_outcome,"unfamiliar_outcome":unfamiliar_outcome,"partner_outcome":partner_outcome,"revision_readback":seen_revision,"motor":physical,"locomotion":locomotion,"reflex":reflex.duplicate(true),"cart_gaze":gaze,"step":step,"id":received.id,"object":target,"world_status":status,
 				"inspected_optics":optical_features(target) if status=="observed" and str(received.intent)=="inspect" else {},
 				"observed_indicator":("lit" if free_lit else "dark") if os_free and target==DETAIL_ITEM and status=="observed" and str(received.intent)=="inspect" else null,

@@ -25,6 +25,10 @@ def evidence(command, actual):
     blocked = mapping(motion.get("encounter_stop"))
     live = mapping(actual.get("daily_motion"))
     revision = mapping(live.get("revision"))
+    prop = mapping(live.get("room_prop"))
+    witnessed_prop = mapping(prop.get("observed"))
+    evidence_of_prop = {k:witnessed_prop[k] for k in ("id","relative_m","optics")
+                       if k in witnessed_prop} if witnessed_prop.get("visibility")=="visible" else {}
     applied = revision.get("action") in {"observe","withdraw"} and measured(revision.get("applied_s"),0,75) is not None
 
     if status == "cart_reflex" or reflex.get("source") == "protective_reflex" or gaze.get("movement_source") == "protective_reflex":
@@ -38,6 +42,11 @@ def evidence(command, actual):
     steps = measured((free or motion).get("footfalls"), 0, 100)
     cue_at = measured(blocked.get("signal_s"), 0, 75)
     stop_delay = measured(blocked.get("stop_s"), 0, 75)
+    if cue_at is None and prop:
+        cue_at=measured(prop.get("block_s"),0,75)
+        settled_at=measured(prop.get("settled_s"),0,75)
+        if cue_at is not None and settled_at is not None and settled_at>=cue_at:
+            stop_delay=round(settled_at-cue_at,3)
     if status == "path_interrupted":
         event = "route_interrupted"
     elif status in {"occluded", "observed"}:
@@ -73,12 +82,18 @@ def evidence(command, actual):
         credit = "observed_result"
     else:
         credit = "not_established"
+    world={"status":status,"event":event,"signal_s":cue_at,"stop_delay_s":stop_delay}
+    if evidence_of_prop:
+        world["obstacle_observed"]=evidence_of_prop
+    if type(prop.get("contact")) is bool:
+        world["contact_observed"]=prop["contact"]
     return {
-        "world": {"status": status, "event": event, "signal_s": cue_at, "stop_delay_s": stop_delay},
+        "world": world,
         "body": {"travel_m": travel, "footfalls": steps, "hold_observed": actual.get("hold_observed") is True},
         "ghost": {"choice": choice, "withdrawn_target": stopped[:100] if isinstance(stopped, str) and stopped else None},
         "motion_observations": int(live["observations"]) if type(live.get("observations")) is int and 0<=live["observations"]<=12 else None,
         "motion_revision": {"action":revision["action"],"while_moving":revision.get("while_moving") is True,
+                            "observed_target":str(revision["observed_target"])[:100] if isinstance(revision.get("observed_target"),str) else None,
                             "observed_s":measured(revision.get("observed_s"),0,75),
                             "applied_s":measured(revision.get("applied_s"),0,75)} if applied else None,
         "intervention": intervention,

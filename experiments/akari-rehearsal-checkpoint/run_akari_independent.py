@@ -60,6 +60,16 @@ def observed_route(seen):
     return next((x['route_observed'] for x in seen['visible'] if
                  x.get('route_observed') in ('clear', 'blocked', 'unverified')), 'unknown')
 
+def route_reobserved(memory, seen):
+    outcome=memory.get("evidence") or {}
+    world=outcome.get("world") or {}
+    return (memory.get("world_status")=="path_interrupted"
+            and memory.get("place")==seen["place"]
+            and bool(world.get("obstacle_observed"))
+            and any(o.get("id")==memory.get("object") and o.get("route_observed")=="clear"
+                    for o in seen["visible"]))
+
+
 class IndependentGhost(EmbodiedGhost):
     def __init__(self, path, *, at_ms=None):
         super().__init__(path, at_ms=at_ms, resume_elapsed=False)
@@ -88,14 +98,15 @@ class IndependentGhost(EmbodiedGhost):
         # in a different room whose object happens to share a display ID.
         if memory.get('place', 'akari-room') != seen['place']:
             memory={}
-        if (not seen.get('free_body') and d['intent']=='approach' and memory.get('verb')=='approach'
+        reopened=route_reobserved(memory,seen)
+        if (not reopened and not seen.get('free_body') and d['intent']=='approach' and memory.get('verb')=='approach'
                 and memory.get('object')==d['object'] and memory.get('world_status') in UNAVAILABLE):
             self.focus=None
             d={**d,'intent':'inspect','reason':'change_how_i_observe_after_failed_approach'}
         if d['intent']=='approach' and not self.can_approach(seen,d['object']):
             if self.focus:self.focus.purpose='inspect'
             d={**d,'intent':'inspect','reason':'inspection_without_approach_until_clear'}
-        idea, rejection=validate(self.proposal, seen['visible'], memory)
+        idea, rejection=validate(self.proposal, seen['visible'], {} if reopened else memory)
         if original_focus and (d.get('stopped') or d['intent']=='wait' or d['object']==original_focus.object):
             return {**d,'choice_source':'ghost_reassesses_its_own_goal'}
         if idea and idea.verb=='wait':
@@ -117,6 +128,26 @@ class IndependentGhost(EmbodiedGhost):
                 return {'intent':idea.verb,'object':idea.target,'purpose':idea.purpose,
                         'reason':'self_formulated_purpose_accepted_by_ghost','choice_source':'brain_ghost'}
         return {**d, 'choice_source':'ghost','brain_proposal_rejected':rejection or 'ghost_preference'}
+
+
+    def room_history(self, seen):
+        """Match experienced changes to current observations without relabeling them."""
+        visible={o["id"] for o in seen["visible"]}
+        rows=self.memory.db.execute("""SELECT evidence FROM independent_change WHERE room=?
+            ORDER BY at_ms DESC,rowid DESC LIMIT 10""",(seen["place"],))
+        history=[]
+        reported=set()
+        for (raw,) in rows:
+            past=json.loads(raw)
+            world=past.get("world") or {}
+            prop=world.get("obstacle_observed")
+            if not isinstance(prop,dict) or not prop.get("id") or prop["id"] in reported:
+                continue
+            reported.add(prop["id"])
+            history.append({"when":"previously_observed", "event":world["event"],
+                "object":prop["id"],"seen_now":prop["id"] in visible,"optics_then":prop.get("optics"),
+                "body_intervention_then":past.get("intervention")})
+        return history[:3]
 
     def receive(self, body):
         live=body.get('daily_motion') or {}
@@ -177,6 +208,8 @@ async def decide(ghost, brain, seen, previous, uid):
                              for k in ('mood','curiosity','attention','sleepiness','comfort')},
                    'previous_body': previous,
                    'recalled_observations':ghost.experience.relevant(seen),
+                   'prior_room_changes':ghost.room_history(seen),
+                   'previous_route_observed_clear_now':route_reobserved(previous or {},seen),
                    'object_recognition':seen.get('object_notices',[]),
                    'current_focus': ghost.focus.object if ghost.focus else None}}
     memo = await asyncio.to_thread(brain.review,seen,context,{})
@@ -211,9 +244,13 @@ async def receive_ongoing(port, app, brain, ghost, seen, command, deadline):
             return
         target=next((o for o in seen['visible'] if o.get('id')==command['object']), None)
         visible=[{**target,'route_observed':'clear' if event['route_clear'] else 'blocked'}] if target and event['target_visible'] else []
+        prop=event.get('observed_prop')
+        if isinstance(prop,dict) and prop.get('visibility')=='visible' and isinstance(prop.get('id'),str):
+            visible+=observation({'visible':[prop]},command['step'])['visible']
         packet={'place':seen['place'],'visible':visible,'current_purpose':command.get('purpose',''),
                 'heart':{k:round(getattr(ghost.runtime,k),3) for k in ('curiosity','attention','sleepiness','comfort')},
                 'recalled_observations':ghost.experience.relevant({**seen,'visible':visible}),
+                'prior_room_changes':ghost.room_history({**seen,'visible':visible}),
                 'motion_observation':{k:event[k] for k in ('target_visible','route_clear','is_moving','traveled_m','observed_s')}}
         engine=brain.form_purpose if hasattr(brain,'form_purpose') else lambda data:propose(brain,data)
         task=asyncio.create_task(asyncio.to_thread(engine,packet))
@@ -246,10 +283,16 @@ async def receive_ongoing(port, app, brain, ghost, seen, command, deadline):
                     continue
                 # Ghost protects the current intent unless the new evidence
                 # & its own state support the proposed change; no motor pose.
-                if idea and (not visible or not latest['route_clear'] or ghost.runtime.sleepiness>=.65):
+                target_visible=any(o.get('id')==command['object'] for o in visible)
+                if idea and (not target_visible or not latest['route_clear']
+                             or (idea.verb=='inspect' and idea.target!=command['object'] and ghost.runtime.curiosity>=.55)
+                             or ghost.runtime.sleepiness>=.65):
                     action={'wait':'withdraw','inspect':'observe'}.get(idea.verb)
                     if action:
-                        await port.send('daily_motion_revision',{'id':command['id'],'step':command['step'],'seq':seq,'action':action})
+                        request={'id':command['id'],'step':command['step'],'seq':seq,'action':action}
+                        if action=='observe':
+                            request['observed_target']=idea.target
+                        await port.send('daily_motion_revision',request)
     finally:
         if task:
             task.cancel()
@@ -276,6 +319,11 @@ def accept(ghost, body, command):
     if not ghost.receive(feedback):
         raise RuntimeError('Did not receive a verified result for the active intent')
     at=max(wall_ms(),ghost._event_wall)
+    change=receipt.get('motion_revision') or {}
+    if change.get('action')=='observe' and change.get('observed_target'):
+        # Keep AKARI's choice as an unfinished intent. The next fresh
+        # observation must still show it before NERVA is told to look.
+        ghost.focus=Focus(change['observed_target'],at,'inspect',(ghost.last_scene or {}).get('place','akari-room'))
     if ghost.last_scene is not None and receipt['intervention']=='none_reported':
         ghost.experience.remember(ghost.last_scene,command,feedback,at)
         if ghost.object_attunement.remember(ghost.last_scene,command,feedback):
