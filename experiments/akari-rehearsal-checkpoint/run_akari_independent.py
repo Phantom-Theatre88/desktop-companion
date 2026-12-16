@@ -29,6 +29,7 @@ from ghost_clock import wall_ms
 from ghost_goals import Focus
 from self_direction import propose, validate, UNAVAILABLE
 from independent_experience import ExperienceIndex
+from view_memory import ViewMemory
 from outcome_evidence import evidence as outcome_evidence, for_ghost
 from object_attunement import ObjectAttunement
 from motor_practice import MotorPractice
@@ -77,6 +78,7 @@ class IndependentGhost(EmbodiedGhost):
     def __init__(self, path, *, at_ms=None):
         super().__init__(path, at_ms=at_ms, resume_elapsed=False)
         self.experience=ExperienceIndex(self.memory.db)
+        self.views=ViewMemory(self.memory.db)
         self.object_attunement=ObjectAttunement(self.memory.db)
         self.last_scene=None
         db=self.memory.db
@@ -111,12 +113,31 @@ class IndependentGhost(EmbodiedGhost):
             d={**d,'intent':'inspect','reason':'inspection_without_approach_until_clear'}
         idea, rejection=validate(self.proposal, seen['visible'], {} if reopened else memory,
                                  mobility='room_heading' in seen)
+        stale={v['object'] for v in seen.get('view_history',())
+               if v['status']=='no_new_visual_evidence' and v['looks_from_same_view']>=2}
+        stalled=((d['intent']=='inspect' and d['object'] in stale) or
+                 (d['intent']=='wait' and idea and idea.verb=='inspect' and idea.target in stale))
         if (idea and idea.verb=='reposition' and seen['brain_context']['priority']!='human_safety'
-                and not d.get('stopped') and (idea.target=='' or at>=self.deferred.get(idea.target,0))):
+                and not d.get('stopped') and (idea.target=='' or idea.target in stale or at>=self.deferred.get(idea.target,0))):
             self.focus=Focus(idea.target,at,'inspect',seen['place']) if idea.target else None
             return {'intent':'reposition','object':idea.target,'purpose':idea.purpose,
                     'choice_source':'brain_ghost','reason':'self_formulated_purpose_accepted_by_ghost',
                     'room_stride':{'turn_deg':idea.turn_deg,'stride_cm':idea.stride_cm}}
+        if stalled and not d.get('stopped'):
+            # Retire only this way of looking. No alternative is invented by
+            # the runner, and a fresh observation can make this focus useful.
+            if (idea and idea.verb in {'inspect','approach'} and
+                    (idea.verb=='approach' or idea.target not in stale) and
+                    at>=self.deferred.get(idea.target,0) and
+                    (idea.verb!='approach' or self.can_approach(seen,idea.target)) and
+                    seen['brain_context']['priority']!='human_safety'):
+                self.focus=Focus(idea.target,at,'inspect',seen['place'])
+                return {'intent':idea.verb,'object':idea.target,'purpose':idea.purpose,
+                        'reason':'reconsidered_after_no_new_visual_evidence','choice_source':'brain_ghost'}
+            self.focus=None
+            return {'intent':'wait','object':'','stopped':original_focus.object if original_focus else None,
+                    'purpose':idea.purpose if idea and idea.verb=='wait' else '',
+                    'reason':'same_view_yielded_no_new_evidence','choice_source':'ghost_reassesses_its_own_goal'}
         if original_focus and (d.get('stopped') or d['intent']=='wait' or d['object']==original_focus.object):
             return {**d,'choice_source':'ghost_reassesses_its_own_goal'}
         if idea and idea.verb=='wait':
@@ -241,6 +262,7 @@ class IndependentGhost(EmbodiedGhost):
 async def decide(ghost, brain, seen, previous, uid):
     # Perceptual experience belongs to AKARI, not the rehearsal flag.
     seen['object_notices']=ghost.object_attunement.look(seen,ghost.runtime)
+    seen['view_history']=ghost.views.current(seen)
     context = {'kind': 'autonomous_observation', 'path': observed_route(seen),
                'autonomous_observation': {
                    'place': seen['place'],
@@ -261,6 +283,7 @@ async def decide(ghost, brain, seen, previous, uid):
     if 'room_heading' in seen:
         packet['body_heading_deg']=seen['room_heading']
         packet['remembered_movements']=ghost.mobility_history(seen)
+        packet['view_history']=seen['view_history']
     engine=brain.form_purpose if hasattr(brain,'form_purpose') else lambda packet:propose(brain,packet)
     ghost.proposal=await asyncio.to_thread(engine,packet)
     try:
@@ -361,7 +384,7 @@ def accept(ghost, body, command):
         raise RuntimeError('Did not receive a verified result for the active intent')
     receipt=outcome_evidence(command,body)
     feedback=for_ghost(body,receipt)
-    if not ghost.receive(feedback):
+    if body.get('object')!=command.get('object') or not ghost.receive(feedback):
         raise RuntimeError('Did not receive a verified result for the active intent')
     at=max(wall_ms(),ghost._event_wall)
     change=receipt.get('motion_revision') or {}
@@ -369,13 +392,17 @@ def accept(ghost, body, command):
         # Keep AKARI's choice as an unfinished intent. The next fresh
         # observation must still show it before NERVA is told to look.
         ghost.focus=Focus(change['observed_target'],at,'inspect',(ghost.last_scene or {}).get('place','akari-room'))
+    observation_state=None
     if ghost.last_scene is not None and receipt['intervention']=='none_reported':
+        observation_state=ghost.views.observe(ghost.last_scene,command,feedback,at)
         ghost.experience.remember(ghost.last_scene,command,feedback,at)
         if ghost.object_attunement.remember(ghost.last_scene,command,feedback):
             print(f'物の経験を記憶 | {command["step"]+1} | 視線を合わせて確かめた特徴',flush=True)
     ghost.checkpoint(at_ms=at)
     summary={k:v for k,v in feedback.items() if k in RESULT_FIELDS}
     summary['evidence']=receipt
+    if observation_state:
+        summary['inspection_progress']=observation_state['progress']
     if isinstance(feedback.get('inspected_detail'),str) and feedback['inspected_detail'] in {'marks_out_of_range','marks_in_range'}:
         summary['observed_detail']=feedback['inspected_detail']
     if command.get('intent')=='reposition':

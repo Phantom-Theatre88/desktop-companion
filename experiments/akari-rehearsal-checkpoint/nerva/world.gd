@@ -1988,13 +1988,17 @@ func _process(raw_dt:float) -> void:
 				"settled":(scope_back.driver.stationary() if scope_back and scope_back.driver else (not approach.moving)),
 				"guard_intervened":scope_guard,"body_revision":action}
 			if coupled_rehearsal:seen_revision["same_scene"]=coupled_history.duplicate(true)
+			var inspection_view:Dictionary={}
+			if autonomous_layout and status=="observed" and str(received.intent)=="inspect" and objects.has(target):
+				var relative:Vector3=objects[target]-avatar.position
+				inspection_view={"relative_m":[relative.x,relative.y,relative.z]}
 			write("finish",{"daily_motion":{"observations":daily_motion_seq,
 				"revision":daily_motion_revision,"guard":daily_motion_guard,
 				"room_prop":{"observed":room_prop_observed,"block_s":room_prop_blocked_at,
 					"settled_s":room_prop_settled_at,"contact":room_prop_contact_observed}
 					if room_prop_blocked_at>=0. else {}},
 				"free_motion":free_readback,"body_feedback":body_feedback_rows.duplicate(true),"scope_outcome":scope_outcome,"unfamiliar_outcome":unfamiliar_outcome,"partner_outcome":partner_outcome,"revision_readback":seen_revision,"motor":physical,"locomotion":locomotion,"reflex":reflex.duplicate(true),"cart_gaze":gaze,"step":step,"id":received.id,"object":target,"world_status":status,
-				"inspected_optics":optical_features(target) if status=="observed" and str(received.intent)=="inspect" else {},
+				"inspection_view":inspection_view,"inspected_optics":optical_features(target) if status=="observed" and str(received.intent)=="inspect" else {},
 				"inspected_detail":("marks_in_range" if approach.detail_at(objects[DETAIL_ITEM]) else "marks_out_of_range") if autonomous_layout and target==DETAIL_ITEM and status=="observed" and str(received.intent)=="inspect" else null,
 				"observed_indicator":("lit" if free_lit else "dark") if os_free and target==DETAIL_ITEM and status=="observed" and str(received.intent)=="inspect" else null,
 				"head_yaw":yaw,"first_yaw":first_yaw,"peak_yaw":peak_yaw,"peak_pitch":peak_pitch,"requested_yaw":requested,

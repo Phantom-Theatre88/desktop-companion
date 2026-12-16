@@ -30,6 +30,9 @@ def propose(engine, packet):
             "reposition: change my viewing position or turn. Set turn_deg relative to my body "
             "(-90 to 90; positive toward +X from +Z), and stride_cm (-15 to 30; negative is backward, "
             "zero means turn without walking). My body may refuse unsafe movement. "
+            "view_history records whether the same view has stopped giving evidence. "
+            "If something is still unresolved, judge whether it matters enough to change your view, "
+            "find different evidence, or leave it for now. You need not move merely because time passed. "
         )
     prompt=(
         "<start_of_turn>user\n"
