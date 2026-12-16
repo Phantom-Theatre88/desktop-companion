@@ -409,6 +409,9 @@ var hand_contact_samples:Dictionary={}
 const FingerTargets=preload("res://nerva/observed_finger_targets.gd")
 const FingerPads=preload("res://nerva/finger_contact_pads.gd")
 const ObjectContact=preload("res://nerva/object_contact_sensor.gd")
+const RoomManipulable=preload("res://nerva/room_manipulable.gd")
+var physical_room_props:Dictionary={}
+var physical_room_bounds:Array[AABB]=[]
 var hand_watch:Dictionary={}
 const EYE_QUERY_LAYER:=131072
 var eye_surfaces:Dictionary={}
@@ -1017,33 +1020,91 @@ func _ready() -> void:
 ## layer or mask. They cannot push a prop, support the body, or attest contact.
 func setup_eye_surfaces()->void:
 	for key in object_markers:
-		var marker:MeshInstance3D=object_markers[key]
-		var shape:Shape3D
-		if marker.mesh is BoxMesh:
-			shape=BoxShape3D.new()
-			shape.size=marker.mesh.size
-		elif marker.mesh is SphereMesh:
-			shape=SphereShape3D.new()
-			shape.radius=marker.mesh.radius
-		elif marker.mesh is CapsuleMesh:
-			shape=CapsuleShape3D.new()
-			shape.radius=marker.mesh.radius
-			shape.height=marker.mesh.height
-		else:continue
-		var surface:=StaticBody3D.new()
-		surface.collision_layer=EYE_QUERY_LAYER
-		surface.collision_mask=0
-		var hit:=CollisionShape3D.new()
-		hit.shape=shape
-		surface.add_child(hit)
-		marker.add_child(surface)
-		eye_surfaces[key]=surface
+		setup_single_eye_surface(str(key))
 	for side in ["left","right"]:
-		# Pure landmark readback in this path, no contact/collision power.
+		# Normal presentation is landmark-only until a motor action safely
+		# sets up physical contact; placing a prop must not enable the pads.
 		var pads:=FingerPads.new(self,side,262144)
 		add_child(pads)
 		pads.set_physics_process(false)
 		local_finger_pads[side]=pads
+
+func setup_single_eye_surface(key:String)->void:
+	if eye_surfaces.has(key):return
+	var marker:MeshInstance3D=object_markers.get(key)
+	if not is_instance_valid(marker):return
+	var shape:Shape3D
+	if marker.mesh is BoxMesh:
+		shape=BoxShape3D.new()
+		shape.size=marker.mesh.size
+	elif marker.mesh is SphereMesh:
+		shape=SphereShape3D.new()
+		shape.radius=marker.mesh.radius
+	elif marker.mesh is CapsuleMesh:
+		shape=CapsuleShape3D.new()
+		shape.radius=marker.mesh.radius
+		shape.height=marker.mesh.height
+	else:return
+	var surface:=StaticBody3D.new()
+	surface.collision_layer=EYE_QUERY_LAYER
+	surface.collision_mask=0
+	var hit:=CollisionShape3D.new()
+	hit.shape=shape
+	surface.add_child(hit)
+	marker.add_child(surface)
+	eye_surfaces[key]=surface
+
+## Attach only scene-authored objects. This never reinterprets a visual marker,
+## activates the fingers, or supplies an action to the model.
+func register_room_prop(fixture:MeshInstance3D,key:String,size:Vector3,mass:float,offset:=Vector2.ZERO)->bool:
+	if not autonomous_layout or objects.has(key) or object_markers.has(key):return false
+	var item:=RoomManipulable.place_on(self,fixture,key,size,mass,offset)
+	if item.is_empty():return false
+	object_markers[key]=item.marker
+	objects[key]=item.marker.global_position
+	features[key]={"kind":"item","brightness":.57,"visible_form":"rectangular"}
+	room_static_contents.append(key)
+	physical_room_props[key]=item.prop
+	physical_room_bounds.append(item.bounds)
+	setup_single_eye_surface(key)
+	return true
+
+func track_room_props()->void:
+	for key in physical_room_props.keys():
+		var prop:Variant=physical_room_props[key]
+		if is_instance_valid(prop):
+			objects[key]=prop.global_position
+		else:
+			physical_room_props.erase(key)
+			objects.erase(key)
+			features.erase(key)
+			object_markers.erase(key)
+			eye_surfaces.erase(key)
+			eye_recent.erase(key)
+			eye_current.erase(key)
+			room_static_contents.erase(key)
+
+func sees_physical_prop(key:String)->bool:
+	var prop:Variant=physical_room_props.get(key)
+	var mark:Variant=object_markers.get(key)
+	if not is_instance_valid(prop) or not is_instance_valid(mark) or not mark.is_visible_in_tree():return false
+	for eye in ["leftEye","rightEye"]:
+		if not indices.has(eye):continue
+		var origin:=rig.to_global(p(eye))
+		var target:Vector3=prop.global_position
+		if origin.distance_to(target)>3.2:continue
+		var mask:=RoomManipulable.SUPPORT_LAYER|RoomManipulable.PROP_LAYER|EYE_QUERY_LAYER
+		var ray:=PhysicsRayQueryParameters3D.create(origin,target,mask)
+		var hit:=get_world_3d().direct_space_state.intersect_ray(ray)
+		if hit.get("rid")==prop.get_rid():return true
+		var surface:StaticBody3D=eye_surfaces.get(key)
+		if is_instance_valid(surface) and hit.get("rid")==surface.get_rid():return true
+	return false
+
+func hand_guard_geometry()->Array:
+	var result:=object_markers.values()
+	result.append_array(physical_room_bounds)
+	return result
 
 ## A scene may supply a physical prop with the observed mesh underneath it
 ## and live fingerprint pads. Visual-only markers never become physical props.
@@ -1114,7 +1175,8 @@ func scan_finger_target(key:String)->Array:
 				var site:=mark.to_global(local)
 				var ray:=site-origin
 				if ray.length()<.015 or ray.length()>2.5 or ray.normalized().dot(gaze)<.44:continue
-				var q:=PhysicsRayQueryParameters3D.create(origin,site+ray.normalized()*.01,EYE_QUERY_LAYER)
+				var mask:=EYE_QUERY_LAYER|RoomManipulable.SUPPORT_LAYER if physical_room_props.has(key) else EYE_QUERY_LAYER
+				var q:=PhysicsRayQueryParameters3D.create(origin,site+ray.normalized()*.01,mask)
 				var hit:=get_world_3d().direct_space_state.intersect_ray(q)
 				var sample:=FingerTargets.measured_face(hit,collider)
 				if sample.is_empty() or sample.position.distance_to(site)>.001:continue
@@ -1151,12 +1213,12 @@ func opposing_surface_effect(side:String,target:String)->Dictionary:
 		return {"state":"target_lost"}
 	var samples:=scan_finger_target(target)
 	var result:=FingerTargets.jog_observed_pair(whole,local_finger_pads[side],marker,source,
-		samples,object_markers.values())
+		samples,hand_guard_geometry())
 	result["observed_face_count"]=samples.size()
 	return result
 
 func optical_features(key:String)->Dictionary:
-	if not autonomous_layout or key not in ["item_a","item_b",ROOM_PROP]:return {}
+	if not autonomous_layout or (key not in ["item_a","item_b",ROOM_PROP] and not physical_room_props.has(key)):return {}
 	var marker:MeshInstance3D=object_markers.get(key)
 	if marker==null or not marker.mesh is BoxMesh:return {}
 	var box:=marker.mesh as BoxMesh
@@ -1233,7 +1295,7 @@ func object_is_visible(key:String,mid_motion:=false)->bool:
 		if room_people.has(key) and room_seconds>=float(room_people[key].until_s):return false
 		if key not in room_static_contents or not objects.has(key):return false
 		var v:Vector3=objects[key]-avatar.position
-		return absf(wrapf(atan2(v.x,v.z)-avatar.rotation.y,-PI,PI))<=1.12
+		return absf(wrapf(atan2(v.x,v.z)-avatar.rotation.y,-PI,PI))<=1.12 and (not physical_room_props.has(key) or sees_physical_prop(key))
 	if not unfamiliar_mode.is_empty():
 		if key==DETAIL_ITEM:return not (unfamiliar_mode=="unfamiliar-revoked" and unfamiliar_changed)
 		if key=="visitor":return true
@@ -1460,6 +1522,7 @@ func _process(raw_dt:float) -> void:
 	var dt:=minf(raw_dt,.05)
 	poll_socket()
 	if autonomous_layout:
+		track_room_props()
 		update_physical_hand_watch()
 		advance_room_prop(dt)
 		for key in room_people:
@@ -2104,7 +2167,7 @@ func _process(raw_dt:float) -> void:
 				elif not object_is_visible(target,true) or marker==null or not marker.is_visible_in_tree():
 					result={"state":"target_lost"}
 				elif enabled and not side.is_empty():
-					result=whole.approach_hand_surface(side,target,marker,smoothstep(.12,.65,timer),object_markers.values())
+					result=whole.approach_hand_surface(side,target,marker,smoothstep(.12,.65,timer),hand_guard_geometry())
 				result["part"]=part
 				result["object"]=target
 				result["relation"]="near_surface"
