@@ -1359,6 +1359,40 @@ func refresh_restored_room_sight()->void:
 		restored_seen[key]["visual_offset_rad"]=snappedf(
 			Vector3(pose.ray).angle_to(visible_point-Vector3(pose.origin)),.001)
 
+# Sparse sensory samples only: bearings are relative to the body, and only
+# surfaces inside the actual eye frustum can be reported. No route is proposed.
+func observe_restored_floor()->Array:
+	var cells:Array=[]
+	var eye:=restored_room_eye_view()
+	var origin:Vector3=eye.origin
+	var forward:Vector3=eye.ray
+	for degrees in [-65,-35,0,35,65]:
+		var local:=Vector3.BACK.rotated(Vector3.UP,deg_to_rad(float(degrees)))
+		var bearing:Vector3=(avatar.global_basis*local)
+		bearing.y=0.
+		bearing=bearing.normalized()
+		for distance in [.55,1.15,1.65,2.15]:
+			var sample:Vector3=avatar.global_position+bearing*float(distance)
+			var cell:Dictionary={"bearing_deg":degrees,"range_m":distance,"state":"unobserved"}
+			var floor:Dictionary=whole.floor_below(sample)
+			var point:Vector3=floor.get("position",sample)
+			if forward.angle_to(point-origin)>1.1:
+				cell["state"]="outside_view"
+			elif not floor.is_empty():
+				var floor_distance:=origin.distance_to(point)
+				var obstruction:=floor_distance
+				for box in restored_room.occluders:
+					var entered:Variant=box.intersects_segment(origin,point)
+					if entered is Vector3:
+						obstruction=minf(obstruction,origin.distance_to(entered))
+				if obstruction<floor_distance-.045:
+					cell["state"]="occluded"
+					cell["occluder_m"]=obstruction
+				else:
+					cell["state"]="visible_floor"
+			cells.append(cell)
+	return cells
+
 # A measured ray goal, not a gaze clip or a choice of what to investigate.
 func apply_ocular_target(point:Vector3, weight:float)->Dictionary:
 	var base:Vector3=(rig.global_basis.inverse()*restored_room_head_forward()).normalized()
@@ -1776,6 +1810,8 @@ func _process(raw_dt:float) -> void:
 					last_visible_view.append(str(percept.id))
 		if os_free:payload["free_body"]={"heading":avatar.rotation.y}
 		if autonomous_layout:payload["room_mobility"]={"heading":avatar.rotation.y}
+		if restored_room and whole!=null:
+			payload["scene_survey"]={"cells":observe_restored_floor()}
 		if restored_room and indices.has("leftEye") and indices.has("rightEye"):
 			payload["ocular_actuation"]=true
 		if autonomous_layout:

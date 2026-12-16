@@ -190,7 +190,9 @@ class HandoffTest(unittest.IsolatedAsyncioTestCase):
             outcome=None
             seen_history=None
             views=[]
+            floor_scenes=[]
             def form_purpose(self,packet):
+                type(self).floor_scenes.append(packet.get("current_scene_evidence",{}))
                 type(self).views.append({x["id"]:x.get("visual_offset_rad") for x in packet["visible"]})
                 previous=packet.get("previous_body")
                 if len(self.calls)<=1 and previous is None:
@@ -223,6 +225,15 @@ class HandoffTest(unittest.IsolatedAsyncioTestCase):
         print("OCULAR_VIEW_CHANGE",before,after,flush=True)
         self.assertGreater(before-after,.15,
                            "next Brain observation should put the same surface closer to the actual gaze")
+        initial=Aim.floor_scenes[0]
+        states={cell["state"] for cell in initial["sampled_floor"]}
+        print("ORIGINAL_FLOOR_SIGHT", sorted(states), flush=True)
+        self.assertEqual(states,{"visible_floor","occluded","outside_view","unobserved"})
+        self.assertTrue(all("occluder_m" not in c for c in initial["sampled_floor"]
+                            if c["state"] in {"outside_view","unobserved"}))
+        self.assertNotEqual(initial["sampled_floor"],Aim.floor_scenes[1]["sampled_floor"])
+        self.assertTrue(initial["perception_limits"]["floor_is_not_route_clearance"])
+        self.assertNotIn("route",initial)
         self.assertEqual(effect["target"],"surface-3")
         self.assertGreater(effect["eyes"]["leftEye"]["deflection_rad"],.01)
         self.assertIn(effect["state"],("achieved","not_achieved"))

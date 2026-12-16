@@ -123,6 +123,8 @@ def formulate(engine, packet, *, natural=False):
         "Do not substitute that for a different intent or just one part of a compound method. Use effect null otherwise. "
         "An observation of kind surface is the visible surface itself; you have not seen a separate object on it unless that object has its own observation. "
         "Surface observation reports measured faces now and in the recent view; it is not proof of reach, contact, possession, or an unseen opposite face. "
+        "When floor samples are present, they describe only points seen in your current view. "
+        "An occluded or unsampled region is unknown, and seeing the floor is not clearance for moving your body. "
         "If the last attempt did not finish, weigh the recorded reason against what you sense now, without treating it as a new order or a completed action. "
         "Take previous_unexecuted_intention as an observation of why a transfer did not occur, not an instruction. "
         "For that unexecuted entry only, there was no physical attempt or contact. Its motor description is not valid evidence. "

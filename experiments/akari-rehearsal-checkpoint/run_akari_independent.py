@@ -403,8 +403,17 @@ async def decide(ghost, brain, seen, previous, uid, *, body_request=None):
     if "scene_awareness" in seen and seen["scene_awareness"]["sampled_floor"]:
         # Physical facts go through an evidence-only read before planning.
         # This neither chooses a movement nor equates a visible sample with a route.
-        evidence=await asyncio.to_thread(read_scene,brain,seen["scene_awareness"])
-        context["autonomous_observation"]["current_scene_evidence"]=evidence
+        scene=seen["scene_awareness"]
+        if seen.get("place")=="akari-bedroom-v01":
+            # Pass the actual sensory samples, not a selection by a second model
+            # call. Deciding what's relevant belongs to this AKARI's Brain.
+            context["autonomous_observation"]["current_scene_evidence"]={
+                "sampled_floor":scene["sampled_floor"],
+                "supported_feet":scene["supported_feet"],
+                "perception_limits":scene["perception_limits"]}
+        else:
+            evidence=await asyncio.to_thread(read_scene,brain,scene)
+            context["autonomous_observation"]["current_scene_evidence"]=evidence
     if body_request is not None:
         context['addressed']=True
     try:
