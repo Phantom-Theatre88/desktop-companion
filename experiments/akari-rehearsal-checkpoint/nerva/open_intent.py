@@ -90,6 +90,7 @@ def bind(intent, visible, body_ready):
     m=re.sub(r"^(?:I will |I would |To )","",m,flags=re.IGNORECASE)
     target=""
     body_part=None
+    endpoint=None
     if re.fullmatch(r"(?:move|explore|act|investigate|observe|look|動く|探索する|観察する)",m,re.IGNORECASE):
         return None,"effect_unspecified"
     if re.fullmatch(r"(?:wait|pause|remain still|stay still|stay where I am)",m,re.IGNORECASE):
@@ -99,6 +100,14 @@ def bind(intent, visible, body_ready):
     elif match := re.fullmatch(r"(?i:sense movement in|feel movement in|sense) (?:my )?([a-zA-Z]{2,40})",m):
         body_part=match[1]
         action="sense_body"
+    elif match := re.fullmatch(r"(?i:move) (?:my )?(left|right) (hand|toes) (?:slightly )?(forward|back|up|down)",m,re.IGNORECASE):
+        side,part,direction=(v.lower() for v in match.groups())
+        endpoint={"part":side+part.capitalize(),"direction":direction}
+        action="body_effect"
+    elif match := re.fullmatch(r"(?i:raise|lift) (?:my )?(left|right) (hand|toes)(?: slightly)?",m,re.IGNORECASE):
+        side,part=(v.lower() for v in match.groups())
+        endpoint={"part":side+part.capitalize(),"direction":"up"}
+        action="body_effect"
     elif re.fullmatch(r"(?:change (?:my )?viewpoint|look from a different position|move to get a different view)",m,re.IGNORECASE):
         action="change_view"
     elif match := re.fullmatch(r"(?i:inspect|look at|observe) ([\w-]{1,100})",m):
@@ -112,4 +121,5 @@ def bind(intent, visible, body_ready):
         return None,"body_not_available"
     decision={"intent":action,"object":target,"purpose":intent.purpose}
     if body_part is not None:decision["body_sense_part"]=body_part
+    if endpoint is not None:decision["endpoint_effect"]=endpoint
     return decision,"dispatched"

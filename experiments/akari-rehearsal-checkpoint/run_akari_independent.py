@@ -34,7 +34,7 @@ from view_memory import ViewMemory
 from body_learning import BodyLearning, numbers
 from nerva.whole_body import WholeBody, AXES, stance_state
 from object_words import ObjectWords, lesson_input
-from outcome_evidence import evidence as outcome_evidence, for_ghost, gaze_readback, joint_sense_readback, inspection_effect
+from outcome_evidence import evidence as outcome_evidence, for_ghost, gaze_readback, joint_sense_readback, inspection_effect, endpoint_effect
 from object_attunement import ObjectAttunement
 from motor_practice import MotorPractice
 from free_practice import FreePractice, FreeCadence
@@ -245,6 +245,13 @@ class IndependentGhost(EmbodiedGhost):
         return history[:3]
 
     def receive(self, body):
+        if self.pending and self.pending[2].get('intent')=='body_effect':
+            command=self.pending[2]
+            if (body.get('object')!=command['object'] or
+                    endpoint_effect(command,body,'none_reported') is None):
+                return False
+            self.pending=None
+            return True
         if self.pending and self.pending[2].get('intent')=='change_view':
             d=self.pending[2]
             if (body.get('id')!=d['id'] or body.get('object')!=d['object'] or
@@ -456,7 +463,8 @@ def accept(ghost, body, command):
     measured_gaze=gaze_readback(command,body,receipt['intervention'])
     if measured_gaze is not None:
         summary['head_orientation']=measured_gaze
-    effect=inspection_effect(command,body,receipt['intervention'])
+    effect=(inspection_effect(command,body,receipt['intervention']) or
+            endpoint_effect(command,body,receipt['intervention']))
     if effect is not None:
         summary['intent_effect']=effect
     joint_readback=joint_sense_readback(command,body,receipt['intervention'])
@@ -672,7 +680,7 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                         await take_critique()
                         command = await decide(ghost, brain, seen, previous, f'{token}-{step}')
                         await take_critique()
-                        if command.get('body_sense_part'):
+                        if command.get('body_sense_part') or command.get('endpoint_effect'):
                             command={**command,'body_sense_enabled':not rehearsal and motor_mode!='off'}
                         if not rehearsal and command['intent'] in {'sense_body','change_view'} and motor_mode!='off' and not command.get('body_sense_part'):
                             if seen.get('whole_support'):

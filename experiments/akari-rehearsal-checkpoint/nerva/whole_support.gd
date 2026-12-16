@@ -160,6 +160,101 @@ func joint_inventory()->Dictionary:
 	return result
 
 ## NERVA owns the small calibration input. Ghost only specifies where to feel.
+## The measured landmark is the wrist pivot or the model's toe-tip end bone.
+var toe_tip_offsets:Dictionary={}
+
+func toe_tip(part:String,i:int)->Variant:
+	if toe_tip_offsets.has(part):return toe_tip_offsets[part]
+	# Some VRM end nodes are not retained as Godot bones. Read the actual
+	# neutral toe-tip marker from the same asset, not a guessed foot length.
+	var bytes:=FileAccess.get_file_as_bytes("res://assets/pixiv-baseline.vrm")
+	if bytes.size()<20:return null
+	var data:Variant=JSON.parse_string(bytes.slice(20,20+bytes.decode_u32(12)).get_string_from_utf8())
+	if not data is Dictionary:return null
+	var name:String=actor.rig.get_bone_name(i)
+	var nodes:Array=data.get("nodes",[])
+	for node in nodes:
+		if node.get("name")!=name:continue
+		for child in node.get("children",[]):
+			var end:Dictionary=nodes[int(child)]
+			var xyz:Variant=end.get("translation")
+			if end.get("name")!=name+"_end" or not xyz is Array or xyz.size()!=3:continue
+			var local:=Vector3(float(xyz[0]),float(xyz[1]),float(xyz[2]))
+			if not local.is_finite() or local.length()<.01 or local.length()>.15:return null
+			toe_tip_offsets[part]=local
+			return local
+	return null
+
+func landmark(i:int,local:Vector3)->Vector3:
+	return actor.rig.to_global(actor.rig.get_bone_global_pose(i)*local)
+
+## Solve requested Cartesian effect with the current rig Jacobian, not a stored
+## limb movement. A guarded or unachievable effect is never replaced by a pose.
+func endpoint_motion(goal:Dictionary,intensity:float)->Dictionary:
+	finish_probe()
+	var part:String=str(goal.get("part",""))
+	var direction:String=str(goal.get("direction",""))
+	var dirs:Dictionary={"up":Vector3.UP,"down":Vector3.DOWN,"forward":Vector3.BACK,"back":Vector3.FORWARD}
+	if not part in ["leftHand","rightHand","leftToes","rightToes"] or not dirs.has(direction):
+		return {"state":"unavailable"}
+	var i:int=actor.indices.get(part,-1)
+	if i<0 or not surface_ready:return {"state":"unavailable"}
+	var inv:=joint_inventory()
+	var frame:Basis=actor.avatar.global_basis
+	var local:Variant=toe_tip(part,i) if part.ends_with("Toes") else Vector3.ZERO
+	if not local is Vector3:return {"state":"unavailable"}
+	var origin:=landmark(i,local)
+	var reference:Vector3=dirs[direction]
+	var distance:=.004 if part.ends_with("Toes") else .012
+	var target:=reference*distance
+	var channels:Array=[]
+	var columns:Array[Vector3]=[]
+	var cursor:int=i if part.ends_with("Toes") else actor.rig.get_bone_parent(i)
+	# A toe goal bends the forefoot in place. Translating the foot/stepping is
+	# a different effect; do not move the supporting ankle to simulate toe bend.
+	var lower_limit:int=actor.indices.get(part,-1) if part.ends_with("Toes") else actor.indices.get("chest",-1)
+	while cursor>=0 and (cursor!=lower_limit or part.ends_with("Toes")):
+		for key in inv:
+			if actor.indices[key]!=cursor:continue
+			var x:Transform3D=actor.rig.get_bone_global_pose(cursor)
+			var pivot:Vector3=actor.rig.to_global(x.origin)
+			var basis:Basis=(actor.rig.global_basis*x.basis).orthonormalized()
+			for axis in inv[key]:
+				var gradient:Vector3=frame.inverse()*((basis*axis).cross(origin-pivot))
+				channels.append([key,axis])
+				columns.append(gradient)
+		if cursor==lower_limit:break
+		cursor=actor.rig.get_bone_parent(cursor)
+	if columns.is_empty():return {"state":"unavailable"}
+	var values:Array=[]
+	values.resize(columns.size())
+	values.fill(0.)
+	var scale:=.002
+	for c in columns:scale+=c.length_squared()
+	for _pass in 42:
+		var residual:=target
+		for j in columns.size():residual-=columns[j]*float(values[j])
+		for j in columns.size():
+			values[j]=clampf(float(values[j])+.77*(columns[j].dot(residual)-.00008*float(values[j]))/scale,-LIMIT,LIMIT)
+	# Read actual displacement after floor/contact and rig constraints, including root correction.
+	var offsets:Dictionary={}
+	for j in channels.size():
+		var key:String=channels[j][0]
+		if not offsets.has(key):offsets[key]=[]
+		offsets[key].append(float(values[j])*intensity)
+	var sample:=jog(offsets)
+	if sample.is_empty():return {"state":"unavailable"}
+	if sample.get("intervened",true):return {"state":"guarded"}
+	var after:=landmark(i,local)
+	if part.ends_with("Toes"):
+		var ground:=floor_below(after)
+		if ground.has("position") and after.y<float(ground.position.y)-.001:
+			finish_probe()
+			return {"state":"guarded"}
+	var delta:=frame.inverse()*(after-origin)
+	return {"state":"measured","delta_m":[delta.x,delta.y,delta.z],
+		"rotation_delta":sample.get("joint_rotation_delta",{})}
+
 func sense_joint(part:String,intensity:float)->Dictionary:
 	if not is_finite(intensity) or intensity<0. or intensity>1.:return {"state":"unavailable"}
 	var inventory:=joint_inventory()

@@ -57,6 +57,40 @@ def inspection_effect(command, actual, intervention):
             "yaw_error_rad":gaze["yaw_error_rad"]}
 
 
+def endpoint_effect(command, actual, intervention):
+    from math import hypot
+    goal=mapping(command.get("endpoint_effect"))
+    if command.get("intent")!="body_effect" or not goal:
+        return None
+    if (actual.get("id")!=command.get("id") or actual.get("step")!=command.get("step")
+            or actual.get("constraints_ok") is not True):
+        return None
+    part,direction=goal.get("part"),goal.get("direction")
+    result={"intended":"shift_body_landmark","part":part,"direction":direction}
+    if intervention!="none_reported":
+        return {**result,"state":"blocked","reason":intervention}
+    raw=mapping(actual.get("endpoint_result"))
+    if raw.get("part")!=part or raw.get("direction")!=direction:
+        return {**result,"state":"unconfirmed","reason":"missing_or_mismatched_result"}
+    if raw.get("state")=="guarded":
+        return {**result,"state":"blocked","reason":"body_guard"}
+    if raw.get("state")=="unavailable":
+        return {**result,"state":"not_achieved","reason":"body_unavailable"}
+    delta=raw.get("delta_m")
+    if (raw.get("state")!="measured" or not isinstance(delta,list) or len(delta)!=3
+            or any(type(x) not in (int,float) or not isfinite(x) or abs(x)>.1 for x in delta)
+            or part not in {"leftHand","rightHand","leftToes","rightToes"}
+            or direction not in {"up","down","forward","back"}):
+        return {**result,"state":"unconfirmed","reason":"missing_measurement"}
+    axis=1 if direction in {"up","down"} else 2
+    signed=delta[axis]*(-1 if direction in {"down","back"} else 1)
+    lateral=hypot(*(x for i,x in enumerate(delta) if i!=axis))
+    goal_m=.004 if part.endswith("Toes") else .012
+    ok=abs(signed-goal_m)<=goal_m*.45 and lateral<=max(.004,goal_m*.65)
+    return {**result,"state":"achieved" if ok else "not_achieved",
+            "actual_delta_m":[round(x,5) for x in delta],"goal_m":goal_m}
+
+
 def joint_sense_readback(command, actual, intervention):
     """One terminal receipt for an issued sensory request. No claimed motion without a measured delta."""
     part=command.get("body_sense_part")
