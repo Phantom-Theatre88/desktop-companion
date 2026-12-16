@@ -16,6 +16,17 @@ class Purpose:
     target: str
     purpose: str
 
+def observation_gap(packet):
+    """Only return a mismatch backed by a verified look in the current view."""
+    visible={x["id"] for x in packet.get("visible", [])}
+    return [{"object":v["object"],
+             "last_method":"observe_from_current_position",
+             "measured_result":"no_new_visual_evidence",
+             "still_unresolved":v.get("previous_unresolved")}
+            for v in packet.get("view_history", [])
+            if v["object"] in visible and v.get("status")=="no_new_visual_evidence"
+            and v.get("looks_from_same_view",0)>=2 and v.get("previous_unresolved")]
+
 def propose(engine, packet):
     """Run inference on the same local Brain. There is no remote or rehearsal fallback."""
     ordinary="body_heading_deg" in packet
@@ -23,24 +34,50 @@ def propose(engine, packet):
              "sense_body: find out how your own body responds; no object target. "
              "change_view: if you want a different physical viewpoint; target a visible ID or use an empty target to look around. "
              if ordinary else "wait: pause; inspect: observe; approach: an observed clear route only. ")
+    frame=dict(packet)
+    gap=observation_gap(packet) if ordinary else []
+    if gap:
+        frame["observed_mismatch"]=gap
     prompt=(
         "<start_of_turn>user\n"
         "You are AKARI's local reasoning component. From present senses, Heart and past experience, "
         "suggest one thing AKARI wants to understand or do. Do not invent facts. "
         "Names taught by Kim are memories; a similar object's name is a possibility, not an identity or use. "
+        + ("Brain makes the decision using Ghost's present feelings and interests as input, not as facts or commands. "
+           "A failed way of looking is not evidence that interest ended. "
+           "Distinguish a question worth checking from the way it was last checked; decide whether any further "
+           "evidence is worth seeking. A deliberate pause is valid. Do not assume unseen objects or an open path. "
+           "Purpose should state the concrete thing to clarify, or the reason to stop, not merely repeat the verb. "
+           if ordinary else "")+
         "Available purposes: "+options+
         "Return JSON with verb, target (exact visible ID, empty for wait, sense_body, or a general change_view), and purpose. "
         "own_body_sense is firsthand body feedback; null means unknown, not absent. "
         "Do not give poses, joint values, steps or a route.\n"
-        +json.dumps(packet,ensure_ascii=False,allow_nan=False)
+        +json.dumps(frame,ensure_ascii=False,allow_nan=False)
         +"<end_of_turn>\n<start_of_turn>model\n"
     )
-    response=engine.request("/completion",{"prompt":prompt,"grammar":BODY_GRAMMAR if ordinary else INTENT_GRAMMAR,
-        "n_predict":96,"temperature":.3,"cache_prompt":True},timeout=30)
-    try:
-        return json.loads(response["content"])
-    except (ValueError, KeyError, TypeError):
-        return None
+    def infer(text):
+        response=engine.request("/completion",{"prompt":text,"grammar":BODY_GRAMMAR if ordinary else INTENT_GRAMMAR,
+            "n_predict":140 if ordinary else 96,"temperature":.3,"cache_prompt":True},timeout=30)
+        try:
+            return json.loads(response["content"])
+        except (ValueError, KeyError, TypeError):
+            return None
+    proposal=infer(prompt)
+    if not isinstance(proposal,dict) or proposal.get("verb")!="inspect" or not gap:
+        return proposal
+    if not any(proposal.get("target")==v["object"] for v in gap):
+        return proposal
+    # Give Brain one chance to reconcile a contradiction with sensory evidence.
+    # No action is selected here, and the first proposal was not executed.
+    suffix="<end_of_turn>\n<start_of_turn>model\n"
+    reconsider=("\nThe proposed method for this observation was already tried without new evidence. "
+                "Use observed_mismatch and current Heart to make a fresh decision. The earlier proposal was not executed. "
+                "Do not invent evidence or an instruction to move. Either continuing or stopping is your decision.\n"
+                + json.dumps({"unexecuted_proposal":proposal},ensure_ascii=False))
+    revised=infer(prompt.removesuffix(suffix)+reconsider+suffix)
+    return revised if isinstance(revised,dict) else proposal
+
 
 def validate(raw, visible, previous, *, mobility=False):
     if not isinstance(raw,dict) or set(raw)!={"verb","target","purpose"}:
