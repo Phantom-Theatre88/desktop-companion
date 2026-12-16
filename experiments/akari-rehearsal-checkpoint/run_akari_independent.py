@@ -30,7 +30,7 @@ from ghost_goals import Focus
 from self_direction import propose, validate, UNAVAILABLE
 from independent_experience import ExperienceIndex
 from view_memory import ViewMemory
-from body_learning import BodyLearning
+from body_learning import BodyLearning, numbers
 from outcome_evidence import evidence as outcome_evidence, for_ghost
 from object_attunement import ObjectAttunement
 from motor_practice import MotorPractice
@@ -56,6 +56,13 @@ def observation(raw, step):
     daily=raw.get('room_mobility')
     if isinstance(daily,dict) and type(daily.get('heading')) in (int,float) and math.isfinite(daily['heading']):
         seen['room_heading']=round(math.degrees(daily['heading']))
+    measured=raw.get('own_body_sense')
+    if 'room_heading' in seen and isinstance(measured,dict) and type(measured.get('motor_available')) is bool:
+        sensed={key:[round(float(x),4) for x in measured[key]] for key,limit in (
+            ('left_hand_relative_to_shoulder_m',2.),('left_forearm_relative_angles_rad',math.pi+.01),
+            ('pelvis_local_m',3.)) if numbers(measured.get(key),3,limit)}
+        if len(sensed)==3:
+            seen['own_body_sense']={**sensed,'motor_available':measured['motor_available']}
     body=raw.get('free_body')
     if isinstance(body,dict) and type(body.get('heading')) in (int,float) and math.isfinite(body['heading']):
         seen['free_body']={'heading':body['heading']}
@@ -121,6 +128,7 @@ class IndependentGhost(EmbodiedGhost):
         stalled=((d['intent']=='inspect' and d['object'] in stale) or
                  (d['intent']=='wait' and idea and idea.verb=='inspect' and idea.target in stale))
         if (idea and idea.verb=='sense_body' and 'room_heading' in seen
+                and seen.get('own_body_sense',{}).get('motor_available') is True
                 and not d.get('stopped') and seen['brain_context']['priority']!='human_safety'):
             self.focus=None
             return {'intent':'sense_body','object':'','purpose':idea.purpose,'choice_source':'brain_ghost'}
@@ -253,6 +261,8 @@ async def decide(ghost, brain, seen, previous, uid):
         packet['body_heading_deg']=seen['room_heading']
         packet['view_history']=seen['view_history']
         packet['embodied_experience_count']=ghost.proprioception.samples()
+        packet['own_body_sense']=seen.get('own_body_sense')
+        packet['body_sense_limits']={'floor_contact':None,'load_or_pressure':None}
     engine=brain.form_purpose if hasattr(brain,'form_purpose') else lambda packet:propose(brain,packet)
     ghost.proposal=await asyncio.to_thread(engine,packet)
     try:

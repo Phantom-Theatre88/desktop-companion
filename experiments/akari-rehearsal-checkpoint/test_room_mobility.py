@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from contextlib import closing
 from unittest.mock import patch
 
-from run_akari_independent import IndependentGhost, accept, run
+from run_akari_independent import IndependentGhost, accept, run, observation
 from nerva.self_direction import validate
 from nerva.body_learning import BodyLearning
 from test_akari_independent import BrainDouble
@@ -20,6 +20,16 @@ class BodyLearningTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(validate({'verb':'reposition','target':'a','purpose':'see it'},visible,{},mobility=True)[0])
         self.assertIsNone(validate({'verb':'sense_body','target':'a','purpose':'see it'},visible,{},mobility=True)[0])
         self.assertEqual(validate({'verb':'sense_body','target':'','purpose':'understand my body'},visible,{},mobility=True)[0].verb,'sense_body')
+
+    def test_missing_or_invalid_body_signal_is_not_fabricated(self):
+        raw={"visible":[],"room_mobility":{"heading":0.}}
+        self.assertNotIn("own_body_sense",observation(raw,0))
+        raw["own_body_sense"]={"motor_available":True,"pelvis_local_m":[0.,1.,0.],
+            "left_hand_relative_to_shoulder_m":[0.,-.4,0.],
+            "left_forearm_relative_angles_rad":[float("nan"),0.,0.]}
+        self.assertNotIn("own_body_sense",observation(raw,1))
+        raw["own_body_sense"]["left_forearm_relative_angles_rad"]=[.05,0.,0.]
+        self.assertEqual(observation(raw,2)["own_body_sense"]["left_forearm_relative_angles_rad"],[.05,0.,0.])
 
     def test_no_experience_from_an_intervention_or_unverified_motion(self):
         with TemporaryDirectory() as temp:
@@ -47,6 +57,10 @@ class BodyLearningTest(unittest.IsolatedAsyncioTestCase):
     async def test_observes_real_character_and_predicts_new_inputs_after_restart(self):
         class Trial(BrainDouble):
             def form_purpose(self, packet):
+                sensed=packet["own_body_sense"]
+                assert sensed and sensed["motor_available"] is True
+                assert len(sensed["pelvis_local_m"])==3
+                assert packet["body_sense_limits"]["floor_contact"] is None
                 return {'verb':'sense_body','target':'','purpose':'Learn what my own hand does'}
         with TemporaryDirectory() as temp:
             folder=Path(temp)

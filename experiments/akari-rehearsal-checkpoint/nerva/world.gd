@@ -970,6 +970,17 @@ func send_motion_feedback(kind:String, actual:Dictionary)->void:
 
 func read(name:String) -> Variant:
 	return mailbox.get(name)
+func own_body_sense()->Dictionary:
+	if not body_on or not is_instance_valid(rig):return {}
+	for item in ["hips","leftUpperArm","leftLowerArm","leftHand"]:
+		if not indices.has(item) or not neutral.has(item):return {}
+	var wrist:Vector3=p("leftHand")-p("leftUpperArm")
+	var elbow:Vector3=(neutral["leftLowerArm"].inverse()*rig.get_bone_pose_rotation(indices["leftLowerArm"])).get_euler()
+	var hip:Vector3=p("hips")
+	return {"left_hand_relative_to_shoulder_m":[wrist.x,wrist.y,wrist.z],
+		"left_forearm_relative_angles_rad":[elbow.x,elbow.y,elbow.z],
+		"pelvis_local_m":[hip.x,hip.y,hip.z],"motor_available":motor_on}
+
 func advance_world() -> void:
 	if os_free:
 		free_layout()
@@ -1356,6 +1367,7 @@ func _process(raw_dt:float) -> void:
 		if open_layout:payload["world_beat"]=world_beat
 		if os_free:payload["free_body"]={"heading":avatar.rotation.y}
 		if autonomous_layout:payload["room_mobility"]={"heading":avatar.rotation.y}
+		if autonomous_layout:payload["own_body_sense"]=own_body_sense()
 		write("seen",payload)
 		phase=1
 		timer=0.

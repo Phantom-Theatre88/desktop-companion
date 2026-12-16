@@ -28,6 +28,7 @@ def propose(engine, packet):
         "suggest one thing AKARI wants to understand or do. Do not invent facts. "
         "Available purposes: "+options+
         "Return JSON with verb, target (exact visible ID, empty for wait or sense_body), and purpose. "
+        "own_body_sense is firsthand body feedback; null means unknown, not absent. "
         "Do not give poses, joint values, steps or a route.\n"
         +json.dumps(packet,ensure_ascii=False,allow_nan=False)
         +"<end_of_turn>\n<start_of_turn>model\n"
