@@ -8,6 +8,20 @@ from run_akari_independent import IndependentGhost
 
 
 class RoomConversation(unittest.TestCase):
+    def test_initiative_prompt_is_not_a_work_command(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d)
+            ghost=IndependentGhost(folder/"ghost.sqlite3")
+            with closing(ghost.memory):
+                desk=Partner(folder,None,ghost)
+                intent={"reason":"want_to_connect","heart":{"social":.63},"tone":"gentle"}
+                prompt=desk.exchange_prompt({"ghost_initiative":intent})
+                self.assertIn("これはKimの質問への返事ではありません",prompt)
+                self.assertIn('"social": 0.63',prompt)
+                self.assertIn("silent",prompt)
+                self.assertNotIn("draft_requested",prompt)
+                self.assertNotIn("approved_files",prompt)
+
     def test_no_scope_only_talk_and_real_contact(self):
         with tempfile.TemporaryDirectory() as d:
             folder=Path(d)

@@ -107,6 +107,17 @@ class Partner:
         self.last_character_talk=None
 
     def exchange_prompt(self, packet):
+        if set(packet)=={"ghost_initiative"}:
+            # Ghost has chosen whether to approach Kim; this turn is not a
+            # response to an owner request and has no work context or tools.
+            return (
+                AKARI_CHARACTER+"\n"
+                "これはKimの質問への返事ではありません。Ghostが、今の気分から自分で話しかけようとしました。"
+                "その気分に合う短い日本語を、友達に向けた自分の言葉で書いてください。"
+                "見ていないKimの様子、仕事、過去の出来事を作らず、ト書きは書きません。"
+                "言葉を出す場合は utterance の text に実際に話す文を書き、kind は reply または ask。"
+                "今は話さない場合は kind を silent、text を空にしてください。operation は null。\n"
+                +json.dumps(packet,ensure_ascii=False).replace("<","\\u003c"))
         if "draft_candidate" in packet:
             return (
                 "あなたは日本語の文書を作るAKARIです。依頼は既に承認済みです。"
