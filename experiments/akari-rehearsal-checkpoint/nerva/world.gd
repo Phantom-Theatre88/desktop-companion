@@ -11,6 +11,11 @@ const Approach=preload("res://nerva/approach_motor.gd")
 const HeartHUD=preload("res://nerva/heart_hud.gd")
 var heart_hud:Control
 var heart_gate:=false
+var daily_motion_seq:=0
+var daily_motion_key:=""
+var daily_motion_observed_at:=0.
+var daily_motion_revision:Dictionary={}
+var daily_motion_guard:=false
 var body_feedback_seq:=0
 var body_feedback_rows:Array=[]
 var body_blocked_motion:Dictionary={}
@@ -1259,6 +1264,11 @@ func _process(raw_dt:float) -> void:
 		var command:Variant=read("intent")
 		if command is Dictionary and int(command.step)==step:
 			received=command
+			daily_motion_seq=0
+			daily_motion_key=""
+			daily_motion_observed_at=0.
+			daily_motion_revision={}
+			daily_motion_guard=false
 			if ledger.get("scope_debug",false):printerr("scope-debug intent ", step, " ", received.get("intent",""))
 			training_plan=received.get("motor_practice",{})
 			var options:Dictionary=training_plan.get("settings",{})
@@ -1488,6 +1498,23 @@ func _process(raw_dt:float) -> void:
 				elif not aisle_clear(true):unfamiliar_interlock="physical_barrier"
 			var before_shift:float=avatar.position.z
 			var permitted_path:=path_visible and not new_cart_notice() and aisle_clear(true)
+			if autonomous_layout and not os_rehearsal and approaching:
+				var target_seen:bool=objects.has(target) and object_is_visible(target,true)
+				var sight_key:="%s:%s"%[str(target_seen),str(permitted_path)]
+				if daily_motion_key!=sight_key and daily_motion_seq<12:
+					daily_motion_key=sight_key
+					daily_motion_seq+=1
+					daily_motion_observed_at=timer
+					write("motion_percept",{"step":step,"id":received.id,"seq":daily_motion_seq,
+						"target":target,"target_visible":target_seen,"route_clear":permitted_path,
+						"observed_s":timer,"is_moving":approach.moving,
+						"traveled_m":approach.body_position().z-approach.started_z})
+				var changed:Variant=read("daily_motion_revision")
+				if daily_motion_revision.is_empty() and changed is Dictionary and changed.get("id")==received.id and int(changed.get("step",-1))==step and int(changed.get("seq",-1))==daily_motion_seq and changed.get("action") in ["observe","withdraw"]:
+					daily_motion_revision={"action":changed.action,"applied_s":timer,"observed_s":daily_motion_observed_at,"seq":daily_motion_seq,"while_moving":approach.moving}
+				if approach.moving and not permitted_path and daily_motion_revision.is_empty():
+					daily_motion_guard=true
+				permitted_path=permitted_path and daily_motion_revision.is_empty()
 			if not scope_mode.is_empty() and unfamiliar_changed and scope_mode.ends_with("withdrawn") and approach.moving and action!="retreat":
 				# Keep the physical guard independent. Report if it had to intervene
 				# after the intent packet was received or its decision grace expired.
@@ -1693,6 +1720,9 @@ func _process(raw_dt:float) -> void:
 			regular_done=(timer>22. or (coupled_done_seq>=coupled_seq and coupled_crossing>=1. and timer>replan_received+.75 and approach.detail_at(objects[DETAIL_ITEM]) and not approach.moving))
 		if partner_active and replan_sent>=0.:
 			regular_done=regular_done and not partner_fate.is_empty() and timer>=partner_mark+.68
+		if daily_motion_seq>1 and daily_motion_revision.is_empty() and daily_motion_guard:
+			# Safety braking is immediate. Only the semantic decision gets time.
+			regular_done=regular_done and timer>=daily_motion_observed_at+4.
 		if (track_done or regular_done) and (not attempting_free or free_motor.phase==0) and not voice.active() and (not driving_forward or not approach.moving) and (not withdrawal or not withdrawal.moving) and (not scope_back or not scope_back.moving):
 			var status:="idle"
 			if target!="":
@@ -1725,6 +1755,8 @@ func _process(raw_dt:float) -> void:
 			if approaching or (coupled_rehearsal and coupled_motion_enabled):
 				locomotion=scope_forward_readback.duplicate(true) if not scope_forward_readback.is_empty() else approach.finish(objects[DETAIL_ITEM])
 				status=str(locomotion.result)
+				if not daily_motion_revision.is_empty() and not daily_motion_guard and status=="path_interrupted" and locomotion.get("settled")==true:
+					status="purpose_revised"
 				locomotion["trace"]=approach_trace.duplicate(true)
 				if encounter_first_block>=0.:
 					locomotion["encounter_stop"]={"signal_s":encounter_first_block,
@@ -1797,7 +1829,9 @@ func _process(raw_dt:float) -> void:
 				"settled":(scope_back.driver.stationary() if scope_back and scope_back.driver else (not approach.moving)),
 				"guard_intervened":scope_guard,"body_revision":action}
 			if coupled_rehearsal:seen_revision["same_scene"]=coupled_history.duplicate(true)
-			write("finish",{"free_motion":free_readback,"body_feedback":body_feedback_rows.duplicate(true),"scope_outcome":scope_outcome,"unfamiliar_outcome":unfamiliar_outcome,"partner_outcome":partner_outcome,"revision_readback":seen_revision,"motor":physical,"locomotion":locomotion,"reflex":reflex.duplicate(true),"cart_gaze":gaze,"step":step,"id":received.id,"object":target,"world_status":status,
+			write("finish",{"daily_motion":{"observations":daily_motion_seq,
+				"revision":daily_motion_revision,"guard":daily_motion_guard},
+				"free_motion":free_readback,"body_feedback":body_feedback_rows.duplicate(true),"scope_outcome":scope_outcome,"unfamiliar_outcome":unfamiliar_outcome,"partner_outcome":partner_outcome,"revision_readback":seen_revision,"motor":physical,"locomotion":locomotion,"reflex":reflex.duplicate(true),"cart_gaze":gaze,"step":step,"id":received.id,"object":target,"world_status":status,
 				"inspected_optics":optical_features(target) if status=="observed" and str(received.intent)=="inspect" else {},
 				"observed_indicator":("lit" if free_lit else "dark") if os_free and target==DETAIL_ITEM and status=="observed" and str(received.intent)=="inspect" else null,
 				"head_yaw":yaw,"first_yaw":first_yaw,"peak_yaw":peak_yaw,"peak_pitch":peak_pitch,"requested_yaw":requested,

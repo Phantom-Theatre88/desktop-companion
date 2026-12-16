@@ -119,6 +119,22 @@ class IndependentGhost(EmbodiedGhost):
         return {**d, 'choice_source':'ghost','brain_proposal_rejected':rejection or 'ghost_preference'}
 
     def receive(self, body):
+        live=body.get('daily_motion') or {}
+        revision=live.get('revision') or {}
+        if body.get('world_status')=='purpose_revised' and self.pending is not None:
+            decision=self.pending[2]
+            if (body.get('id')!=decision['id'] or body.get('object')!=decision['object']
+                    or decision['intent']!='approach' or body.get('constraints_ok') is not True
+                    or live.get('guard') is not False or revision.get('action') not in {'observe','withdraw'}
+                    or (body.get('locomotion') or {}).get('settled') is not True):
+                return False
+            if self.focus:
+                if revision['action']=='observe':
+                    self.focus.purpose='inspect'
+                else:
+                    self.focus=None
+            self.pending=None
+            return True
         free=body.get('free_motion')
         if free and self.pending is not None and self.pending[2]['intent']=='approach':
             decision=self.pending[2]
@@ -176,6 +192,73 @@ async def decide(ghost, brain, seen, previous, uid):
     finally:
         ghost.proposal=None
 
+async def receive_ongoing(port, app, brain, ghost, seen, command, deadline):
+    """A fresh percept goes to the same AKARI while Character is still active."""
+    task=None
+    latest=None
+    proposed=None
+
+    def start(event):
+        nonlocal task, proposed
+        if event['seq']<=1 or event.get('target')!=command['object']:
+            return
+        if any(type(event.get(k)) is not bool for k in ('target_visible','route_clear','is_moving')):
+            return
+        elapsed=event.get('observed_s')
+        travel=event.get('traveled_m')
+        if (type(elapsed) not in (int,float) or not 0.<=elapsed<=20.
+                or type(travel) not in (int,float) or not -1.<=travel<=2.):
+            return
+        target=next((o for o in seen['visible'] if o.get('id')==command['object']), None)
+        visible=[{**target,'route_observed':'clear' if event['route_clear'] else 'blocked'}] if target and event['target_visible'] else []
+        packet={'place':seen['place'],'visible':visible,'current_purpose':command.get('purpose',''),
+                'heart':{k:round(getattr(ghost.runtime,k),3) for k in ('curiosity','attention','sleepiness','comfort')},
+                'recalled_observations':ghost.experience.relevant({**seen,'visible':visible}),
+                'motion_observation':{k:event[k] for k in ('target_visible','route_clear','is_moving','traveled_m','observed_s')}}
+        engine=brain.form_purpose if hasattr(brain,'form_purpose') else lambda data:propose(brain,data)
+        task=asyncio.create_task(asyncio.to_thread(engine,packet))
+        proposed=(event['seq'],visible)
+
+    events=port.action_events(app,command,deadline)
+    nxt=asyncio.create_task(anext(events))
+    try:
+        while True:
+            ready,_=await asyncio.wait({nxt,*([task] if task else [])},return_when=asyncio.FIRST_COMPLETED)
+            if nxt in ready:
+                kind,data=nxt.result()
+                if kind=='finish':
+                    return data
+                latest=data
+                nxt=asyncio.create_task(anext(events))
+                if not task:
+                    start(data)
+            if task and task in ready:
+                seq,visible=proposed
+                try:
+                    idea,_=validate(task.result(),visible,{})
+                except (ValueError,KeyError,TypeError,OSError,RuntimeError):
+                    idea=None
+                task=None
+                if latest['seq']!=seq:
+                    start(latest)
+                    continue
+                if ghost.pending is None or ghost.pending[2]['id']!=command['id']:
+                    continue
+                # Ghost protects the current intent unless the new evidence
+                # & its own state support the proposed change; no motor pose.
+                if idea and (not visible or not latest['route_clear'] or ghost.runtime.sleepiness>=.65):
+                    action={'wait':'withdraw','inspect':'observe'}.get(idea.verb)
+                    if action:
+                        await port.send('daily_motion_revision',{'id':command['id'],'step':command['step'],'seq':seq,'action':action})
+    finally:
+        if task:
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
+        if not nxt.done():
+            nxt.cancel()
+            await asyncio.gather(nxt,return_exceptions=True)
+        await events.aclose()
+
 def allows_desk_talk(command, seen, *, unsolicited=True):
     """Replies can wait on safety; an initiative also respects rest."""
     if (command["intent"] in {"protective_hold", "cart_avoid", "cart_watch", "yield"}
@@ -207,6 +290,7 @@ def accept(ghost, body, command):
                    (json.dumps(summary,ensure_ascii=False),))
         if (receipt['intervention']!='none_reported'
                 or receipt['world']['event'] in {'route_interrupted','premise_changed'}
+                or receipt['motion_revision'] is not None
                 or receipt['ghost']['withdrawn_target'] is not None):
             db.execute("INSERT OR IGNORE INTO independent_change VALUES (?,?,?,?)",
                        (command['id'],at,summary['place'],json.dumps(receipt,ensure_ascii=False)))
@@ -414,12 +498,16 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                         if stop.is_set() or (folder/'STOP').exists():break
                         await port.send('intent', command)
                         duration = presentation[2].get('duration',0.) if presentation else 0.
-                        result = await port.incoming(app, 'finish', lambda r:r.get('id')==command['id'],
-                                                     deadline=min(75., max(18., float(duration)+6.)))
+                        deadline=min(75., max(18., float(duration)+6.))
+                        if not rehearsal and command['intent']=='approach':
+                            result=await receive_ongoing(port,app,brain,ghost,seen,command,deadline)
+                        else:
+                            result=await port.incoming(app,'finish',lambda r:r.get('id')==command['id'],deadline=deadline)
                         await take_critique()
                         previous = accept(ghost, result, command)
                         motion=result.get('free_motion',{})
-                        unassisted=previous['evidence']['intervention']=='none_reported'
+                        unassisted=(previous['evidence']['intervention']=='none_reported'
+                                    and previous['evidence']['motion_revision'] is None)
                         free_saved=bool(free_plan and unassisted and free_practice.remember(command['id'],free_plan,motion))
                         if free_saved:
                             last_free=(command['id'],step)

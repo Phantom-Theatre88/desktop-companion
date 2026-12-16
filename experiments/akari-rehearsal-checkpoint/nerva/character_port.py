@@ -50,7 +50,7 @@ class CharacterPort:
                         while len(self.body_feedback)>64:
                             self.body_feedback.pop(next(iter(self.body_feedback)))
                         self.wakeup.set()
-                elif kind in ('seen','finish','stage_event','critique'):
+                elif kind in ('seen','finish','stage_event','critique','motion_percept'):
                     self.received[kind]=data
                     self.wakeup.set()
         except ConnectionClosed:
@@ -64,6 +64,31 @@ class CharacterPort:
             from websockets.exceptions import ConnectionClosed
             try:await self.link.send(message)
             except ConnectionClosed:pass
+    async def action_events(self, app, command, deadline):
+        """Yield observations while a particular action is live; finish wins."""
+        loop=asyncio.get_running_loop()
+        limit=loop.time()+deadline
+        last=0
+        def same(frame):
+            return (frame.get('id')==command['id'] and frame.get('step')==command['step'])
+        while app.returncode is None and loop.time()<limit:
+            self.wakeup.clear()
+            result=self.received.get('finish',{})
+            if same(result):
+                yield 'finish',result
+                return
+            data=self.received.get('motion_percept',{})
+            seq=data.get('seq')
+            if same(data) and type(seq) is int and last<seq<=12:
+                last=seq
+                yield 'observation',data
+                continue
+            try:
+                await asyncio.wait_for(self.wakeup.wait(),timeout=min(.30,max(.001,limit-loop.time())))
+            except TimeoutError:
+                pass
+        raise TimeoutError(f'No matching body finish; Godot exit={app.returncode}')
+
     async def incoming(self,app,kind,match,deadline=120.):
         # An intentional short Ghost disconnect is not a failed take. No fabricated reply.
         loop=asyncio.get_running_loop()

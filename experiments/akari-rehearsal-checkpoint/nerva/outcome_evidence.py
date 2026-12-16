@@ -23,10 +23,13 @@ def evidence(command, actual):
     motion = mapping(actual.get("locomotion"))
     free = mapping(actual.get("free_motion"))
     blocked = mapping(motion.get("encounter_stop"))
+    live = mapping(actual.get("daily_motion"))
+    revision = mapping(live.get("revision"))
+    applied = revision.get("action") in {"observe","withdraw"} and measured(revision.get("applied_s"),0,75) is not None
 
     if status == "cart_reflex" or reflex.get("source") == "protective_reflex" or gaze.get("movement_source") == "protective_reflex":
         intervention = "protective_reflex"
-    elif scope.get("guard_intervened") is True or unfamiliar.get("interlock") in ("lost_target", "physical_barrier", True):
+    elif live.get("guard") is True or scope.get("guard_intervened") is True or unfamiliar.get("interlock") in ("lost_target", "physical_barrier", True):
         intervention = "safety_interlock"
     else:
         intervention = "none_reported"
@@ -39,7 +42,7 @@ def evidence(command, actual):
         event = "route_interrupted"
     elif status in {"occluded", "observed"}:
         event = "target_" + status
-    elif unfamiliar.get("changed") is True:
+    elif unfamiliar.get("changed") is True or applied:
         event = "premise_changed"
     else:
         event = "none_reported"
@@ -56,6 +59,10 @@ def evidence(command, actual):
         else:
             choice = "changed_goal"
 
+    if applied:
+        choice="ghost_withdrew_during_motion" if revision["action"]=="withdraw" else "ghost_observed_during_motion"
+        if revision["action"]=="withdraw":
+            stopped=command.get("object")
     if intervention != "none_reported":
         credit = "intervened"
     elif actual.get("constraints_ok") is not True:
@@ -70,6 +77,10 @@ def evidence(command, actual):
         "world": {"status": status, "event": event, "signal_s": cue_at, "stop_delay_s": stop_delay},
         "body": {"travel_m": travel, "footfalls": steps, "hold_observed": actual.get("hold_observed") is True},
         "ghost": {"choice": choice, "withdrawn_target": stopped[:100] if isinstance(stopped, str) and stopped else None},
+        "motion_observations": int(live["observations"]) if type(live.get("observations")) is int and 0<=live["observations"]<=12 else None,
+        "motion_revision": {"action":revision["action"],"while_moving":revision.get("while_moving") is True,
+                            "observed_s":measured(revision.get("observed_s"),0,75),
+                            "applied_s":measured(revision.get("applied_s"),0,75)} if applied else None,
         "intervention": intervention,
         "credit": credit,
     }

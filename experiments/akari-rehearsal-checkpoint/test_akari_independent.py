@@ -188,6 +188,9 @@ class Contract(unittest.TestCase):
                 work_id = box.say("劇場", "工程.txtの搬入時刻を教えて")
             self.assertEqual(asyncio.run(run(folder,os.environ['AKARI_TEST_GODOT'],True,3,LiveTestBrain)),3)
             self.assertEqual(BrainDouble.calls[1]['previous_body']['world_status'],'approached')
+            evidence=BrainDouble.calls[1]['previous_body']['evidence']
+            self.assertEqual(evidence['motion_observations'],1)
+            self.assertIsNone(evidence['motion_revision'])
             self.assertEqual(BrainDouble.calls[1]['previous_body']['choice_source'],'brain_ghost')
             self.assertEqual(BrainDouble.calls[1]['previous_body']['motor_learning']['state'],'recorded')
             with closing(sqlite3.connect(folder/'ghost.sqlite3')) as db:
