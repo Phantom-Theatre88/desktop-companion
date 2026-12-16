@@ -1,0 +1,93 @@
+"""Convert existing Character readbacks into evidence for the single Ghost.
+
+World observations, Ghost decisions and NERVA guard interventions are not
+interchangeable. Missing measurements never become credit for an action.
+"""
+from math import isfinite
+
+
+def mapping(value):
+    return value if isinstance(value, dict) else {}
+
+
+def measured(value, low, high):
+    return round(value, 3) if type(value) in (float, int) and isfinite(value) and low <= value <= high else None
+
+
+def evidence(command, actual):
+    status = actual.get("world_status")
+    reflex = mapping(actual.get("reflex"))
+    gaze = mapping(actual.get("cart_gaze"))
+    scope = mapping(actual.get("scope_outcome"))
+    unfamiliar = mapping(actual.get("unfamiliar_outcome"))
+    motion = mapping(actual.get("locomotion"))
+    free = mapping(actual.get("free_motion"))
+    blocked = mapping(motion.get("encounter_stop"))
+
+    if status == "cart_reflex" or reflex.get("source") == "protective_reflex" or gaze.get("movement_source") == "protective_reflex":
+        intervention = "protective_reflex"
+    elif scope.get("guard_intervened") is True or unfamiliar.get("interlock") in ("lost_target", "physical_barrier", True):
+        intervention = "safety_interlock"
+    else:
+        intervention = "none_reported"
+
+    travel = measured(free.get("distance") if free else motion.get("distance_advanced_m"), -.05, 1.)
+    steps = measured((free or motion).get("footfalls"), 0, 100)
+    cue_at = measured(blocked.get("signal_s"), 0, 75)
+    stop_delay = measured(blocked.get("stop_s"), 0, 75)
+    if status == "path_interrupted":
+        event = "route_interrupted"
+    elif status in {"occluded", "observed"}:
+        event = "target_" + status
+    elif unfamiliar.get("changed") is True:
+        event = "premise_changed"
+    else:
+        event = "none_reported"
+
+    stopped = command.get("stopped")
+    choice = "continuing_or_idle"
+    if command.get("intent") == "protective_hold":
+        choice = "ghost_protection"
+    elif isinstance(stopped, str) and stopped:
+        if command.get("reason") == "object_no_longer_perceived":
+            choice = "ghost_withdrew_unseen_goal"
+        elif command.get("intent") in {"sleep", "drowsy"}:
+            choice = "ghost_rest"
+        else:
+            choice = "changed_goal"
+
+    if intervention != "none_reported":
+        credit = "intervened"
+    elif actual.get("constraints_ok") is not True:
+        credit = "unconfirmed"
+    elif status == "approached" and travel is not None and travel >= .035 and steps and steps >= 1:
+        credit = "self_performed"
+    elif status in {"observed","acknowledged","cart_avoided","cart_watched"}:
+        credit = "observed_result"
+    else:
+        credit = "not_established"
+    return {
+        "world": {"status": status, "event": event, "signal_s": cue_at, "stop_delay_s": stop_delay},
+        "body": {"travel_m": travel, "footfalls": steps, "hold_observed": actual.get("hold_observed") is True},
+        "ghost": {"choice": choice, "withdrawn_target": stopped[:100] if isinstance(stopped, str) and stopped else None},
+        "intervention": intervention,
+        "credit": credit,
+    }
+
+
+def for_ghost(actual, receipt):
+    """Keep the physical evidence, but do not teach success on a guard assist."""
+    if receipt["intervention"] == "none_reported":
+        return actual
+    status = actual.get("world_status")
+    if status == "approached":
+        free = mapping(actual.get("free_motion"))
+        safe = {**actual, "world_status":"body_unavailable"}
+        if free:
+            safe["free_motion"] = {**free, "result":"body_unavailable"}
+        return safe
+    if status in {"cart_avoided","cart_watched"}:
+        return {**actual, "world_status":"cart_reflex"}
+    if status in {"observed","acknowledged"}:
+        return {**actual, "world_status":"not_aligned"}
+    return actual

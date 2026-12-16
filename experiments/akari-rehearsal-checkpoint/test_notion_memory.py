@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from uuid import uuid4
 
 from akari_desk import Partner, RestartableGhost
 from nerva.conversation import Inbox
@@ -17,6 +18,7 @@ class NotionDouble(NotionMemory):
     def __init__(self):
         self.pages={LOCK:"## 制作LOCK\n検証済みの値だけ使う。\n## 対象外\n隣の節を渡さない。",NOTES:"現在は搬入口の照合から再開。"}
         self.calls=[]
+        self.blocks={}
         self.broken=False
     def request(self,path,payload=None):
         self.calls.append((path,payload))
@@ -24,7 +26,13 @@ class NotionDouble(NotionMemory):
         if payload:
             value=payload["children"][0]["paragraph"]["rich_text"][0]["text"]["content"]
             self.pages[pid]+="\n\n"+value
-            return {"results":[{"type":"paragraph","paragraph":{"rich_text":[{"plain_text":value}]}}]}
+            uid=str(uuid4())
+            row={"id":uid,"type":"paragraph","parent":{"type":"page_id","page_id":pid},
+                 "paragraph":{"rich_text":[{"plain_text":value}]}}
+            self.blocks[uid]=row
+            return {"results":[row]}
+        if path.startswith("blocks/"):
+            return self.blocks[pid]
         return {"object":"page_markdown","id":pid,"markdown":self.pages[pid],
                 "truncated":self.broken,"unknown_block_ids":[]}
 

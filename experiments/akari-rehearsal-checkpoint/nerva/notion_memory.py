@@ -5,6 +5,8 @@ import json
 import os
 import re
 import secrets
+import subprocess
+import sys
 import urllib.error
 import urllib.request
 from uuid import UUID
@@ -34,14 +36,34 @@ def page_url(pid):
     return "https://app.notion.com/p/" + pid.replace("-", "")
 
 
+def notion_token(*, writing=False):
+    # Environment configuration remains supported for the existing runtime.
+    # A Keychain-only installation uses separate read and append credentials.
+    token = (os.environ.get("AKARI_NOTION_WRITE_TOKEN", "") if writing else "").strip()
+    token = token or os.environ.get("AKARI_NOTION_TOKEN", "").strip()
+    if not token and sys.platform == "darwin":
+        import pwd
+        service = "net.akari.notion.write" if writing else "net.akari.notion.read"
+        try:
+            got = subprocess.run(["/usr/bin/security", "find-generic-password",
+                                  "-a", pwd.getpwuid(os.getuid()).pw_name, "-s", service, "-w"],
+                                 capture_output=True, check=False, text=True, timeout=12)
+            if got.returncode == 0:
+                token = got.stdout.strip()
+        except (OSError, UnicodeError, KeyError, subprocess.TimeoutExpired):
+            pass
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", token):
+        role = "追記用" if writing else "読取用"
+        raise MemoryUnavailable(f"このMacにAKARI専用のNotion認証（{role}）がありません。")
+    return token
+
+
 class NotionMemory:
     def __init__(self):
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
 
     def request(self, path, payload=None):
-        token = os.environ.get("AKARI_NOTION_TOKEN", "").strip()
-        if not re.fullmatch(r"[A-Za-z0-9_-]+", token):
-            raise MemoryUnavailable("MacにAKARI_NOTION_TOKENを設定してください。")
+        token = notion_token(writing=payload is not None)
         target = API + path
         req = urllib.request.Request(target,
             method="GET" if payload is None else "PATCH",
@@ -99,6 +121,18 @@ class NotionMemory:
         saved = rows[0].get("paragraph", {}).get("rich_text", [])
         if "".join(p.get("plain_text", "") for p in saved) != note:
             raise MemoryUnavailable("Notionへの保存を確認できません。再送前にページを確認してください。")
+        try:
+            block_id = page_id(rows[0].get("id", ""))
+            verified = self.request(f"blocks/{block_id}")
+            parent = verified.get("parent") or {}
+            parts = (verified.get("paragraph") or {}).get("rich_text") or []
+            verified_note = "".join(p.get("plain_text", "") for p in parts)
+            if (verified.get("id") != block_id or verified.get("type") != "paragraph"
+                    or parent.get("type") != "page_id" or parent.get("page_id") != pid
+                    or verified_note != note):
+                raise ValueError("readback mismatch")
+        except (MemoryUnavailable, ValueError, TypeError, AttributeError):
+            raise MemoryUnavailable("Notionに追記しましたが再読取を確認できません。再送せずページを確認してください。") from None
         return page_url(pid)
 
 

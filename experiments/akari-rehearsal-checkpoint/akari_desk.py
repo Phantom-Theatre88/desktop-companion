@@ -581,6 +581,14 @@ class Partner:
         self.ghost.checkpoint(at_ms=self.social.clock())
         return {"id":uid,"state":state,"text":reply,"expression":style}
 
+    def notion_status(self, project):
+        with Inbox(self.folder) as inbox:
+            binding=inbox.notion_binding(project)
+        if not binding:
+            raise ValueError("このプロジェクトにNotion参照先が登録されていません")
+        data=self.notion.read(binding)
+        return f"Notion読取確認：聖典 {data['lock']['version']}／仕事の記憶 {data['work_notes']['version']}。書込未確認。"
+
     def remember(self, project, text):
         with Inbox(self.folder) as inbox:
             binding=inbox.notion_binding(project)
@@ -656,7 +664,9 @@ def handle_input(akari,project,text,present=None):
             box.history(name)
         print(f"AKARI ｜ {name}",flush=True)
         return name
-    if text.startswith(":remember-draft "):
+    if text==":notion-status":
+        print("AKARI > "+akari.notion_status(project),flush=True)
+    elif text.startswith(":remember-draft "):
         print("AKARI > 下書きの再開地点をNotionに保存しました。 "+akari.remember(project,draft_handoff(text[16:])),flush=True)
     elif text.startswith(":remember "):
         print("AKARI > Notionに保存しました。 "+akari.remember(project,text[10:].strip()),flush=True)

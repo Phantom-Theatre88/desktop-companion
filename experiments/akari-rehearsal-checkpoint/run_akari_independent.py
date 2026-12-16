@@ -29,6 +29,7 @@ from ghost_clock import wall_ms
 from ghost_goals import Focus
 from self_direction import propose, validate, UNAVAILABLE
 from independent_experience import ExperienceIndex
+from outcome_evidence import evidence as outcome_evidence, for_ghost
 from object_attunement import ObjectAttunement
 from motor_practice import MotorPractice
 from free_practice import FreePractice, FreeCadence
@@ -69,6 +70,9 @@ class IndependentGhost(EmbodiedGhost):
         with db:
             db.execute("""CREATE TABLE IF NOT EXISTS independent_outcome(
                        slot INTEGER PRIMARY KEY CHECK(slot=1), payload TEXT NOT NULL)""")
+        with db:
+            db.execute("""CREATE TABLE IF NOT EXISTS independent_change(
+                       id TEXT PRIMARY KEY, at_ms INTEGER NOT NULL, room TEXT NOT NULL, evidence TEXT NOT NULL)""")
         row=db.execute("SELECT payload FROM independent_outcome WHERE slot=1").fetchone()
         self.last_body=json.loads(row[0]) if row else None
         self.proposal=None
@@ -182,20 +186,32 @@ def allows_desk_talk(command, seen, *, unsolicited=True):
 
 def accept(ghost, body, command):
     if (body.get('id') != command['id'] or body.get('step') != command['step'] or
-        body.get('constraints_ok') is not True or not ghost.receive(body)):
+        body.get('constraints_ok') is not True):
+        raise RuntimeError('Did not receive a verified result for the active intent')
+    receipt=outcome_evidence(command,body)
+    feedback=for_ghost(body,receipt)
+    if not ghost.receive(feedback):
         raise RuntimeError('Did not receive a verified result for the active intent')
     at=max(wall_ms(),ghost._event_wall)
-    if ghost.last_scene is not None:
-        ghost.experience.remember(ghost.last_scene,command,body,at)
-        if ghost.object_attunement.remember(ghost.last_scene,command,body):
+    if ghost.last_scene is not None and receipt['intervention']=='none_reported':
+        ghost.experience.remember(ghost.last_scene,command,feedback,at)
+        if ghost.object_attunement.remember(ghost.last_scene,command,feedback):
             print(f'物の経験を記憶 | {command["step"]+1} | 視線を合わせて確かめた特徴',flush=True)
     ghost.checkpoint(at_ms=at)
-    summary={k:v for k,v in body.items() if k in RESULT_FIELDS}
+    summary={k:v for k,v in feedback.items() if k in RESULT_FIELDS}
+    summary['evidence']=receipt
     summary.update(place=(ghost.last_scene or {}).get('place','akari-room'),verb=command['intent'],purpose=command.get('purpose',''),
                    choice_source=command.get('choice_source','ghost'))
     with ghost.memory.db as db:
         db.execute("INSERT OR REPLACE INTO independent_outcome VALUES (1,?)",
                    (json.dumps(summary,ensure_ascii=False),))
+        if (receipt['intervention']!='none_reported'
+                or receipt['world']['event'] in {'route_interrupted','premise_changed'}
+                or receipt['ghost']['withdrawn_target'] is not None):
+            db.execute("INSERT OR IGNORE INTO independent_change VALUES (?,?,?,?)",
+                       (command['id'],at,summary['place'],json.dumps(receipt,ensure_ascii=False)))
+            db.execute("""DELETE FROM independent_change WHERE id IN
+                (SELECT id FROM independent_change ORDER BY at_ms DESC,rowid DESC LIMIT -1 OFFSET 128)""")
     ghost.last_body=summary
     return summary
 
@@ -403,7 +419,8 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                         await take_critique()
                         previous = accept(ghost, result, command)
                         motion=result.get('free_motion',{})
-                        free_saved=bool(free_plan and free_practice.remember(command['id'],free_plan,motion))
+                        unassisted=previous['evidence']['intervention']=='none_reported'
+                        free_saved=bool(free_plan and unassisted and free_practice.remember(command['id'],free_plan,motion))
                         if free_saved:
                             last_free=(command['id'],step)
                             print(f'自由稽古 | {seen["place"]} | {motion["result"]} | X/Z 実測 {motion["translation"]} | 歩数 {motion["footfalls"]}',flush=True)
@@ -417,7 +434,7 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                                 if k not in ('lived_ms','usual_mood') and abs(now_heart[k]-before_heart[k])>=.0001}
                             if changes:print(f'Ghost実測 | {step+1} | {previous["world_status"]} | '+json.dumps(changes),flush=True)
                         await show_heart('body_return',hud)
-                        learned = scorer.accept(plan,result,command['id']) if plan else None
+                        learned = scorer.accept(plan,result,command['id']) if plan and unassisted else None
                         if learned:
                             previous['motor_learning']={k:learned[k] for k in
                                 ('state','recipe','scene','safe','selected_after','upper','legs','seconds','yaw_error_rad')
@@ -468,6 +485,7 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                         dump(folder/'status.json', {'state':'running','run':token,'verified_results':step,
                              'last_intent':command['intent'],'last_result':previous['world_status'],
                              'purpose':command.get('purpose'),'choice_source':command.get('choice_source'),
+                             'outcome_evidence':previous['evidence'],
                              'daily_body_expressed':body_expressed,'motor_learning':previous.get('motor_learning')})
                         print(f'{step} | {seen["place"]} | Ghost: {command["intent"]} | NERVA: {previous["world_status"]}'
                               + (f' | {motor_note}' if rehearsal else ''), flush=True)
