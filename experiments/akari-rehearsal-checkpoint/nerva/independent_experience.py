@@ -2,7 +2,7 @@
 import math
 
 OBSERVED = {"approach":{"approached","path_interrupted"}, "inspect":{"observed","occluded"},
-            "acknowledge":{"acknowledged"}}
+            "acknowledge":{"acknowledged"}, "reposition":{"stepped","turned"}}
 
 def label(value, cap=100):
     return value[:cap] if isinstance(value,str) else ""
@@ -23,8 +23,8 @@ class ExperienceIndex:
             return  # No inference about the room from a broken motor or an unexecuted command.
         subject=next((o for o in scene["visible"] if o.get("id")==intent.get("object")),None)
         if not subject:return
-        motion=physical.get("locomotion")
-        travel=motion.get("distance_advanced_m") if isinstance(motion,dict) else None
+        motion=physical.get("free_motion") if verb=="reposition" else physical.get("locomotion")
+        travel=motion.get("distance" if verb=="reposition" else "distance_advanced_m") if isinstance(motion,dict) else None
         valid=type(travel) in (int,float) and math.isfinite(travel) and -.05<=travel<=1.
         room,target,form=label(scene["place"]),label(subject["id"]),label(subject.get("visible_form"))
         with self.db:

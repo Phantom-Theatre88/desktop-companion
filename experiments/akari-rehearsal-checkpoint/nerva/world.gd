@@ -470,7 +470,7 @@ func room_prop_visual()->Dictionary:
 	if not room_prop or not room_prop.visible:return {}
 	var v:=room_prop.position-avatar.position
 	var distance:=Vector2(v.x,v.z).length()
-	if v.z<.035 or distance>2.5 or absf(atan2(v.x,v.z))>1.12:return {}
+	if distance<.035 or distance>2.5 or absf(wrapf(atan2(v.x,v.z)-avatar.rotation.y,-PI,PI))>1.12:return {}
 	return {"id":ROOM_PROP,"kind":"item","visibility":"visible","distance":snappedf(distance,.01),
 		"brightness":.53,"relative_m":[snappedf(v.x,.01),snappedf(v.y,.01),snappedf(v.z,.01)],
 		"bearing_rad":atan2(v.x,v.z),"meaning_unknown":true,
@@ -524,6 +524,36 @@ func free_clearance(start:Vector3, between:Vector3, extent:float)->float:
 		if near_person or free_bounds.grow(radius).has_point(xz) or absf(at.x)>1.45 or at.z<-.18 or at.z>2.9:
 			return maxf(0.,d-.022)
 	return extent
+
+func room_stride_clearance(start:Vector3, direction:Vector3, extent:float)->float:
+	for i in range(1,1+int(ceil(extent/.012))):
+		var d:=minf(extent,.012*i)
+		var p0:=start+direction*d
+		if absf(p0.x)>1.45 or p0.z<-.18 or p0.z>2.9:
+			return maxf(0.,d-.035)
+		if room_prop and room_prop.visible:
+			var v:=room_prop.position-p0
+			var drift:=room_prop_velocity*.35
+			if absf(v.z)<ROOM_PROP_EXTENT.z*.5+.27 and minf(v.x,v.x+drift)<ROOM_PROP_EXTENT.x*.5+.33 and maxf(v.x,v.x+drift)>-ROOM_PROP_EXTENT.x*.5-.33:
+				return maxf(0.,d-.035)
+		for key in room_static_contents:
+			if not objects.has(key):continue
+			var p1:Vector3=objects[key]
+			if Vector2(p0.x-p1.x,p0.z-p1.z).length()<.31:
+				return maxf(0.,d-.035)
+	return extent
+
+func room_stride_valid(command:Dictionary)->bool:
+	if not autonomous_layout or str(command.get("intent",""))!="reposition":return false
+	var stride:Variant=command.get("room_stride")
+	if not (stride is Dictionary):return false
+	var a:Variant=stride.get("turn_deg")
+	var d:Variant=stride.get("stride_cm")
+	# JSON numbers may be decoded as floats. Reject malformed/stale commands.
+	if not (a is float or a is int) or not (d is float or d is int):return false
+	if not is_finite(float(a)) or not is_finite(float(d)):return false
+	var target:=str(command.get("object",""))
+	return absf(float(a))<=90. and float(d)>=-15. and float(d)<=30. and (target.is_empty() or object_is_visible(target))
 
 func free_layout()->void:
 	var n:=free_next_scene
@@ -712,6 +742,7 @@ func _ready() -> void:
 		objects["item_b"]=Vector3(.53,1.21,1.39)
 	os_free=world_layout.begins_with("living-open-os-free")
 	os_rehearsal=os_free or world_layout.begins_with("living-open-os-rehearsal")
+	if autonomous_layout:free_motor=FreeMotor.new(self)
 	if os_free:
 		objects["障害物"]=Vector3.ZERO
 		features["障害物"]={"kind":"obstacle","brightness":.22,"visible_form":"crate"}
@@ -1000,7 +1031,10 @@ func advance_world() -> void:
 func object_is_visible(key:String,mid_motion:=false)->bool:
 	if os_free:return free_visitor_visible if key=="visitor" else key in [DETAIL_ITEM,"障害物"]
 	if autonomous_layout:
-		return not room_prop_visual().is_empty() if key==ROOM_PROP else key in room_static_contents
+		if key==ROOM_PROP:return not room_prop_visual().is_empty()
+		if key not in room_static_contents or not objects.has(key):return false
+		var v:Vector3=objects[key]-avatar.position
+		return absf(wrapf(atan2(v.x,v.z)-avatar.rotation.y,-PI,PI))<=1.12
 	if not unfamiliar_mode.is_empty():
 		if key==DETAIL_ITEM:return not (unfamiliar_mode=="unfamiliar-revoked" and unfamiliar_changed)
 		if key=="visitor":return true
@@ -1215,7 +1249,7 @@ func visible_visitor_in_lane(x:float,ahead:float)->bool:
 	return absf(x)<.48 and ahead>-.04
 
 func aisle_clear(mid_motion:bool)->bool:
-	if autonomous_layout:return not room_prop_blocks_path(mid_motion)
+	if autonomous_layout:return absf(avatar.rotation.y)<.09 and not room_prop_blocks_path(mid_motion)
 	if not encounter_mode.is_empty():
 		return encounter_sample.get("effect","")!="shared_space_interrupted"
 	if tick_cart() or withdrawal!=null and withdrawal.moving:return false
@@ -1298,7 +1332,7 @@ func _process(raw_dt:float) -> void:
 			if k in [CART,ROOM_PROP]:continue
 			var shown:=object_is_visible(str(k))
 			if view_only:
-				object_markers[k].visible=shown
+				object_markers[k].visible=shown if not autonomous_layout else k in room_static_contents
 			if shown:
 				var p0:Vector3=objects[k]
 				var config:Dictionary=features.get(k,{})
@@ -1334,7 +1368,7 @@ func _process(raw_dt:float) -> void:
 						percepts[-1]["visible_form"]="fixture_indicator_lit" if free_lit else "fixture_indicator_dark"
 				elif k==DETAIL_ITEM:
 					percepts[-1]["detail"]="legible" if approach.detail_at(p0) else "distant"
-					percepts[-1]["route_observed"]="clear" if aisle_clear(false) else "blocked"
+					percepts[-1]["route_observed"]="unverified" if autonomous_layout and absf(avatar.rotation.y)>=.09 else ("clear" if aisle_clear(false) else "blocked")
 					if not scope_mode.is_empty() and not scope_mode.ends_with("withdrawn"):
 						percepts[-1]["route_observed"]="unverified"
 		var place:="rehearsal-room" if (world_layout=="social" or world_layout.begins_with("living")) else "workroom"
@@ -1351,6 +1385,7 @@ func _process(raw_dt:float) -> void:
 		var payload:Dictionary={"step":step,"place":place,"visible":percepts,"cue":null}
 		if open_layout:payload["world_beat"]=world_beat
 		if os_free:payload["free_body"]={"heading":avatar.rotation.y}
+		if autonomous_layout:payload["room_mobility"]={"heading":avatar.rotation.y}
 		write("seen",payload)
 		phase=1
 		timer=0.
@@ -1403,6 +1438,9 @@ func _process(raw_dt:float) -> void:
 				var diff:Vector3=objects[received.object]-avatar.position
 				free_start_range=Vector2(diff.x,diff.z).length()
 				free_motor.begin(float(received.free_stride.turn),float(received.free_stride.length))
+			if autonomous_layout and str(received.intent)=="reposition":free_motor.result={}
+			if room_stride_valid(received):
+				free_motor.begin(deg_to_rad(float(received.room_stride.turn_deg)),float(received.room_stride.stride_cm)*.01,true)
 			if not os_free and approach and not withdrawal.moving and received.intent=="approach" and received.object==DETAIL_ITEM:
 				approach.begin(objects[DETAIL_ITEM],motor_on and body_on)
 				approach_trace=[]
@@ -1449,6 +1487,7 @@ func _process(raw_dt:float) -> void:
 			mailbox.erase("speech_stop")
 		voice.tick(raw_dt)
 		var approaching:bool=not os_free and approach!=null and received.intent=="approach" and target==DETAIL_ITEM
+		var attempting_room:bool=autonomous_layout and str(received.intent)=="reposition"
 		var attempting_free:bool=os_free and received.has("free_stride") and objects.has(target)
 		var tracking:bool=target==CART and received.intent in ["cart_avoid","cart_watch"]
 		if coupled_rehearsal:
@@ -1577,7 +1616,7 @@ func _process(raw_dt:float) -> void:
 		if available:
 			var v:Vector3=objects[look_target]-(rig.to_global(p("head")) if tracking else avatar.position)
 			requested=atan2(v.x,v.z)
-			if os_free:requested=wrapf(requested-avatar.rotation.y,-PI,PI)
+			if os_free or autonomous_layout:requested=wrapf(requested-avatar.rotation.y,-PI,PI)
 		var pitch:=0.
 		if available:
 			var v:Vector3=objects[look_target]-rig.to_global(p("head"))
@@ -1769,6 +1808,8 @@ func _process(raw_dt:float) -> void:
 		advance_withdrawal(dt)
 		if attempting_free and free_motor.phase!=0:
 			free_motor.update(dt,motor_on and body_on,free_clearance)
+		if attempting_room and free_motor.phase!=0:
+			free_motor.update(dt,motor_on and body_on,room_stride_clearance)
 		var transfer_key:="target:"+str(received.id)+":"+str(available)
 		if hold:transfer_key="protect:"+str(received.id)
 		if withdrawal and withdrawal.moving:transfer_key="withdraw:"+str(received.id)
@@ -1834,7 +1875,7 @@ func _process(raw_dt:float) -> void:
 		if daily_motion_seq>1 and daily_motion_revision.is_empty() and daily_motion_guard:
 			# Safety braking is immediate. Only the semantic decision gets time.
 			regular_done=regular_done and timer>=daily_motion_observed_at+4.
-		if (track_done or regular_done) and (not attempting_free or free_motor.phase==0) and not voice.active() and (not driving_forward or not approach.moving) and (not withdrawal or not withdrawal.moving) and (not scope_back or not scope_back.moving):
+		if (track_done or regular_done) and (not (attempting_free or attempting_room) or free_motor.phase==0) and not voice.active() and (not driving_forward or not approach.moving) and (not withdrawal or not withdrawal.moving) and (not scope_back or not scope_back.moving):
 			var status:="idle"
 			if target!="":
 				status="occluded" if not available else ("observed" if absf(yaw-requested)<.18 else "not_aligned")
@@ -1854,6 +1895,13 @@ func _process(raw_dt:float) -> void:
 			if (not motor_on or not body_on) and target!="":status="not_aligned"
 			var locomotion:Dictionary={}
 			var free_readback:Dictionary={}
+			if attempting_room:
+				free_readback=free_motor.result.duplicate()
+				if free_readback.is_empty():free_readback={"result":"body_unavailable"}
+				status={"stepped":"stepped","turned":"turned","blocked":"path_interrupted","body_unavailable":"body_unavailable"}.get(free_readback.result,"body_unavailable")
+				daily_motion_guard=free_readback.result=="blocked"
+				if view_only:
+					info.text+="\n身体の移動：%.2f m・旋回：%.0f°" % [float(free_readback.get("distance",0.)),float(free_readback.get("turn_deg",0.))]
 			if attempting_free:
 				free_readback=free_motor.result.duplicate()
 				var current:Vector3=objects[target]-avatar.position
@@ -1947,6 +1995,7 @@ func _process(raw_dt:float) -> void:
 					if room_prop_blocked_at>=0. else {}},
 				"free_motion":free_readback,"body_feedback":body_feedback_rows.duplicate(true),"scope_outcome":scope_outcome,"unfamiliar_outcome":unfamiliar_outcome,"partner_outcome":partner_outcome,"revision_readback":seen_revision,"motor":physical,"locomotion":locomotion,"reflex":reflex.duplicate(true),"cart_gaze":gaze,"step":step,"id":received.id,"object":target,"world_status":status,
 				"inspected_optics":optical_features(target) if status=="observed" and str(received.intent)=="inspect" else {},
+				"inspected_detail":("marks_in_range" if approach.detail_at(objects[DETAIL_ITEM]) else "marks_out_of_range") if autonomous_layout and target==DETAIL_ITEM and status=="observed" and str(received.intent)=="inspect" else null,
 				"observed_indicator":("lit" if free_lit else "dark") if os_free and target==DETAIL_ITEM and status=="observed" and str(received.intent)=="inspect" else null,
 				"head_yaw":yaw,"first_yaw":first_yaw,"peak_yaw":peak_yaw,"peak_pitch":peak_pitch,"requested_yaw":requested,
 				"practice_readback":practice_meter.snapshot(),"pose_seam":seam_stats.duplicate(true),"pose_transition_enabled":pose_transition_enabled,

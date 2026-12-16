@@ -26,6 +26,13 @@ SCHEMAS={
 
 
 def schema_for(grammar):
+    # The local adapter must expose exactly the same action surface as the
+    # native Brain. Otherwise a contract can exist but be impossible to select.
+    if grammar and r'\"turn_deg\"' in grammar and r'\"stride_cm\"' in grammar:
+        return {"anyOf":[SCHEMAS["verb"],_object(
+            verb={"enum":["reposition"]},target=TEXT,purpose=TEXT,
+            turn_deg={"type":"integer","minimum":-90,"maximum":90},
+            stride_cm={"type":"integer","minimum":-15,"maximum":30})]}
     first_line=(grammar or "").splitlines()
     if first_line:
         for field,schema in SCHEMAS.items():

@@ -31,6 +31,7 @@ def evidence(command, actual):
                        if k in witnessed_prop} if witnessed_prop.get("visibility")=="visible" else {}
     applied = revision.get("action") in {"observe","withdraw"} and measured(revision.get("applied_s"),0,75) is not None
 
+    turn = measured(free.get("turn_deg"), -91, 91)
     if status == "cart_reflex" or reflex.get("source") == "protective_reflex" or gaze.get("movement_source") == "protective_reflex":
         intervention = "protective_reflex"
     elif live.get("guard") is True or scope.get("guard_intervened") is True or unfamiliar.get("interlock") in ("lost_target", "physical_barrier", True):
@@ -78,6 +79,9 @@ def evidence(command, actual):
         credit = "unconfirmed"
     elif status == "approached" and travel is not None and travel >= .035 and steps and steps >= 1:
         credit = "self_performed"
+    elif command.get("intent")=="reposition" and ((status=="stepped" and travel is not None
+            and travel>=.025 and steps and steps>=1) or (status=="turned" and turn is not None and abs(turn)>=7.)):
+        credit = "self_performed"
     elif status in {"observed","acknowledged","cart_avoided","cart_watched"}:
         credit = "observed_result"
     else:
@@ -89,7 +93,7 @@ def evidence(command, actual):
         world["contact_observed"]=prop["contact"]
     return {
         "world": world,
-        "body": {"travel_m": travel, "footfalls": steps, "hold_observed": actual.get("hold_observed") is True},
+        "body": {"travel_m": travel, "footfalls": steps, **({"turn_deg":turn,"displacement_xz_m": [measured(v,-.4,.4) for v in free["translation"]] if isinstance(free.get("translation"),list) and len(free["translation"])==2 else None} if command.get("intent")=="reposition" else {}), "hold_observed": actual.get("hold_observed") is True},
         "ghost": {"choice": choice, "withdrawn_target": stopped[:100] if isinstance(stopped, str) and stopped else None},
         "motion_observations": int(live["observations"]) if type(live.get("observations")) is int and 0<=live["observations"]<=12 else None,
         "motion_revision": {"action":revision["action"],"while_moving":revision.get("while_moving") is True,
