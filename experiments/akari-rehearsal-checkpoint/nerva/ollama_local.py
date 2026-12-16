@@ -27,7 +27,7 @@ SCHEMAS={
 
 def schema_for(grammar):
     if grammar and 'body-boundary' in grammar:
-        return _object(verb={"enum":["wait","inspect","sense_body"]},target=TEXT,purpose=TEXT)
+        return _object(verb={"enum":["wait","inspect","sense_body","change_view"]},target=TEXT,purpose=TEXT)
     first_line=(grammar or "").splitlines()
     if first_line:
         for field,schema in SCHEMAS.items():

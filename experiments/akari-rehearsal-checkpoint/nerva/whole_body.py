@@ -94,12 +94,25 @@ class WholeBody:
         w=self._mapping(self._nearby(stance_state(state)))
         return [round(sum(a*w[i][j] for i,a in enumerate(command)),5) for j in range(EFFECTS)] if w else None
 
-    def plan(self,state=None):
+    def plan(self,state=None,*,seeking_view=False):
         state=stance_state(state)
         data=self._nearby(state)
         if len(data)<14 or self.rng.random()<.42:return self.explore(),None
         w=self._mapping(data)
         if not w:return self.explore(),None
+        if seeking_view:
+            # Search continuous input combinations, scored by this body's
+            # learned horizontal pelvis response, not a trajectory or point
+            # chosen by Kura. Weak prediction falls back to exploration.
+            draws=[self.explore() for _ in range(16)]
+            def estimate(x):
+                return [sum(a*w[i][j] for i,a in enumerate(x)) for j in range(EFFECTS)]
+            # Favor a measurable change of vantage; do not reward a big foot slide.
+            cmd=max(draws,key=lambda x: (
+                (lambda y:math.hypot(y[0],y[2])-.55*max(math.hypot(y[9],y[11]),
+                                                        math.hypot(y[12],y[14])))(estimate(x))))
+            aim=estimate(cmd)
+            return cmd,aim if math.hypot(aim[0],aim[2])>=.004 else None
         rows=sorted(data[:48],key=lambda row:-row[2])[:16]
         (_,x,_),(_,y,_)=self.rng.sample(rows,2)
         t=self.rng.uniform(.25,.75)

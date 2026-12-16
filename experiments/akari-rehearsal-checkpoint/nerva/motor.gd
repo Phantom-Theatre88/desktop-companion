@@ -220,7 +220,7 @@ func apply(dt:float, command:Dictionary, target:float, pitch:float, active:bool)
 	resting=rate(resting,asleep,dt,2.1)
 	spine=rate(spine,.21*target,dt,6.)
 	chest=rate(chest,.38*target,dt,6.5*energy)
-	update_feet(target,active)
+	if intent!="change_view":update_feet(target,active)
 	pelvis=rate(pelvis,.12*target*needs_lower*late_gate+.32*planted_pose_yaw,dt,3.)
 	var support_transfer:=0.
 	if swing_side!="":

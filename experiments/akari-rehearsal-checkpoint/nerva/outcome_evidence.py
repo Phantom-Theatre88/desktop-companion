@@ -33,7 +33,7 @@ def evidence(command, actual):
 
     if status == "cart_reflex" or reflex.get("source") == "protective_reflex" or gaze.get("movement_source") == "protective_reflex":
         intervention = "protective_reflex"
-    elif live.get("guard") is True or scope.get("guard_intervened") is True or unfamiliar.get("interlock") in ("lost_target", "physical_barrier", True):
+    elif status == "viewpoint_guarded" or live.get("guard") is True or scope.get("guard_intervened") is True or unfamiliar.get("interlock") in ("lost_target", "physical_barrier", True):
         intervention = "safety_interlock"
     else:
         intervention = "none_reported"

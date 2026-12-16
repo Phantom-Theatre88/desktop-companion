@@ -407,6 +407,7 @@ var body_sample:Dictionary={}
 const WholeSupport=preload("res://nerva/whole_support.gd")
 var whole:RefCounted
 var whole_sample:Dictionary={}
+var last_visible_view:Array=[]
 var trial_count:=5
 var world_layout:=""
 var view_only:=false
@@ -1371,6 +1372,11 @@ func _process(raw_dt:float) -> void:
 			cart_notice_ms=Time.get_ticks_msec()
 		var payload:Dictionary={"step":step,"place":place,"visible":percepts,"cue":null}
 		if open_layout:payload["world_beat"]=world_beat
+		if autonomous_layout:
+			last_visible_view=[]
+			for percept in percepts:
+				if percept.get("visibility")=="visible":
+					last_visible_view.append(str(percept.id))
 		if os_free:payload["free_body"]={"heading":avatar.rotation.y}
 		if autonomous_layout:payload["room_mobility"]={"heading":avatar.rotation.y}
 		if autonomous_layout:
@@ -1803,7 +1809,7 @@ func _process(raw_dt:float) -> void:
 		elif scope_back and scope_back.moving:transfer_key="return:"+str(received.id)
 		elif driving_forward and approach.moving:transfer_key="gait:"+str(received.id)+":"+str(available)
 		apply_pose_transition(dt,transfer_key)
-		var exploring:bool=autonomous_layout and motor_on and body_on and received.intent=="sense_body"
+		var exploring:bool=autonomous_layout and motor_on and body_on and str(received.intent) in ["sense_body","change_view"]
 		if whole!=null and (not exploring or not received.has("whole_trial")):
 			whole.finish_probe()
 		if exploring and received.has("whole_trial") and whole!=null and timer>.12:
@@ -1995,13 +2001,26 @@ func _process(raw_dt:float) -> void:
 				var relative:Vector3=objects[target]-avatar.position
 				inspection_view={"relative_m":[relative.x,relative.y,relative.z]}
 			if whole!=null:whole.finish_probe()
+			var viewpoint:Dictionary={}
+			if autonomous_layout and str(received.intent)=="change_view":
+				var kept:bool=whole_sample.get("persisted_position",false)
+				var guarded:bool=whole_sample.get("intervened",false)
+				status="viewpoint_guarded" if guarded else ("viewpoint_shifted" if kept else "viewpoint_unavailable")
+				viewpoint={"before_ids":last_visible_view.duplicate(),"sight_sampled":false}
+				if kept:
+					var visible_after:Array=[]
+					for key in objects:
+						if key not in [CART,ROOM_PROP] and object_is_visible(str(key)):
+							visible_after.append(str(key))
+					viewpoint["after_ids"]=visible_after
+					viewpoint["sight_sampled"]=true
 			write("finish",{"daily_motion":{"observations":daily_motion_seq,
 				"revision":daily_motion_revision,"guard":daily_motion_guard,
 				"room_prop":{"observed":room_prop_observed,"block_s":room_prop_blocked_at,
 					"settled_s":room_prop_settled_at,"contact":room_prop_contact_observed}
 					if room_prop_blocked_at>=0. else {}},
 				"free_motion":free_readback,"body_feedback":body_feedback_rows.duplicate(true),"scope_outcome":scope_outcome,"unfamiliar_outcome":unfamiliar_outcome,"partner_outcome":partner_outcome,"revision_readback":seen_revision,"motor":physical,"locomotion":locomotion,"reflex":reflex.duplicate(true),"cart_gaze":gaze,"step":step,"id":received.id,"object":target,"world_status":status,
-				"whole_sample":whole_sample if motor_on and body_on else {}, "body_sample":body_sample if motor_on and body_on else {},"inspection_view":inspection_view,"inspected_optics":optical_features(target) if status=="observed" and str(received.intent)=="inspect" else {},
+				"viewpoint":viewpoint, "whole_sample":whole_sample if motor_on and body_on else {}, "body_sample":body_sample if motor_on and body_on else {},"inspection_view":inspection_view,"inspected_optics":optical_features(target) if status=="observed" and str(received.intent)=="inspect" else {},
 				"inspected_detail":("marks_in_range" if approach.detail_at(objects[DETAIL_ITEM]) else "marks_out_of_range") if autonomous_layout and target==DETAIL_ITEM and status=="observed" and str(received.intent)=="inspect" else null,
 				"observed_indicator":("lit" if free_lit else "dark") if os_free and target==DETAIL_ITEM and status=="observed" and str(received.intent)=="inspect" else null,
 				"head_yaw":yaw,"first_yaw":first_yaw,"peak_yaw":peak_yaw,"peak_pitch":peak_pitch,"requested_yaw":requested,

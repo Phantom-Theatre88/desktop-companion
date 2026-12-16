@@ -150,6 +150,13 @@ class IndependentGhost(EmbodiedGhost):
                 and not d.get('stopped') and seen['brain_context']['priority']!='human_safety'):
             self.focus=None
             return {'intent':'sense_body','object':'','purpose':idea.purpose,'choice_source':'brain_ghost'}
+        if idea and idea.verb=='change_view':
+            if not d.get('stopped') and seen['brain_context']['priority']!='human_safety':
+                # Preserve the purpose even if the body cannot move.
+                self.focus=None
+                return {'intent':'change_view','object':idea.target,'purpose':idea.purpose,
+                        'choice_source':'brain_ghost'}
+            idea,rejection=None,'viewpoint_deferred_for_safety_or_withdrawal'
         if stalled and not d.get('stopped'):
             # Retire only this way of looking. No alternative is invented by
             # the runner, and a fresh observation can make this focus useful.
@@ -208,6 +215,14 @@ class IndependentGhost(EmbodiedGhost):
         return history[:3]
 
     def receive(self, body):
+        if self.pending and self.pending[2].get('intent')=='change_view':
+            d=self.pending[2]
+            if (body.get('id')!=d['id'] or body.get('object')!=d['object'] or
+                body.get('constraints_ok') is not True or body.get('world_status') not in
+                {'viewpoint_guarded','viewpoint_shifted','viewpoint_unavailable'}):
+                return False
+            self.pending=None
+            return True
         live=body.get('daily_motion') or {}
         revision=live.get('revision') or {}
         if body.get('world_status')=='purpose_revised' and self.pending is not None:
@@ -402,7 +417,7 @@ def accept(ghost, body, command):
     ghost.checkpoint(at_ms=at)
     summary={k:v for k,v in feedback.items() if k in RESULT_FIELDS}
     summary['evidence']=receipt
-    if command.get('intent')=='sense_body':
+    if command.get('intent') in {'sense_body','change_view'}:
         if command.get('whole_trial') is not None:
             seen_body=ghost.whole.observe(command['id'],command['whole_trial'],feedback.get('whole_sample'),
                                          ghost.learn_body and receipt['intervention']=='none_reported')
@@ -418,6 +433,10 @@ def accept(ghost, body, command):
                                       'prediction_before':prediction,'saved':saved,
                                       'effect_goal_m':command.get('learning_effect_goal'),
                                       'retained_samples':ghost.proprioception.samples()}
+    if command.get('intent')=='change_view':
+        from nerva.viewpoint_evidence import result as viewpoint_result
+        summary['viewpoint']=viewpoint_result(command,feedback,summary.get('whole_body_experience'),
+                                             receipt['intervention']=='none_reported')
     if observation_state:
         summary['inspection_progress']=observation_state['progress']
     if isinstance(feedback.get('inspected_detail'),str) and feedback['inspected_detail'] in {'marks_out_of_range','marks_in_range'}:
@@ -531,8 +550,6 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                 if desk:
                     with Inbox(folder) as box:box.history(desk_project)
                     print(f"AKARI ｜ {desk_project} ｜ 同じGhostで身体とテキストが起動。",flush=True)
-                if os.environ.get("AKARI_RESTORED_ROOM_PREVIEW")=="1" and not rehearsal and not free_body:
-                    (ipc/"restore-room").touch()
                 async with CharacterPort(ipc) as port, _Body(godot, headless, ipc, world, rehearsal=rehearsal,free_body=free_body) as app:
                     heart_seq=0
                     last_free=None
@@ -555,13 +572,7 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                             'levels':heart_snapshot(ghost),'extra':extra})
                     while not stop.is_set() and not (folder/'STOP').exists() and (not cycles or step < cycles):
                         lesson=None
-                        if desk and os.environ.get("AKARI_RESTORED_ROOM_PREVIEW")=="1":
-                            ui=port.received.pop('object_owner_text',None)
-                            if ui and ui.get('step') in {step,step-1} and isinstance(ui.get('text'),str) and len(ui['text'])<=100:
-                                lesson=lesson_input(ui['text'].strip())
-                                if lesson is None and not queued:
-                                    queued.append({'text':"「何が見えた？」か「名前は○○だよ」で話しかけてね。"})
-                        if desk and not lesson and not queued and input_waiting():
+                        if desk and not queued and input_waiting():
                             entry=stream.readline()
                             if entry=="":
                                 stream=None
@@ -610,12 +621,12 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                         await take_critique()
                         command = await decide(ghost, brain, seen, previous, f'{token}-{step}')
                         await take_critique()
-                        if not rehearsal and command['intent']=='sense_body' and motor_mode!='off':
+                        if not rehearsal and command['intent'] in {'sense_body','change_view'} and motor_mode!='off':
                             if seen.get('whole_support'):
-                                values,goal=ghost.whole.plan(seen["whole_support"].get("stance_state")) if ghost.learn_body else (ghost.whole.explore(),None)
+                                values,goal=ghost.whole.plan(seen["whole_support"].get("stance_state"), seeking_view=command["intent"]=="change_view") if ghost.learn_body else (ghost.whole.explore(),None)
                                 command={**command,'whole_trial':values}
                                 if goal is not None:command['learning_effect_goal']=goal
-                            else:
+                            elif command['intent']=='sense_body':
                                 # If support is absent, do not substitute a guided walk.
                                 keys,aim=ghost.proprioception.plan() if ghost.learn_body else (ghost.proprioception.explore(),None)
                                 command={**command,'motor_sample':keys}
