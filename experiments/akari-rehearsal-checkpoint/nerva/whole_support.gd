@@ -15,6 +15,11 @@ var calibrated:Dictionary={}
 var surface_ready:=false
 var temporary_offset:=Vector3.ZERO
 var jog_baseline:Dictionary={}
+var retained_support_pose:Dictionary={}
+var retained_reference_angles:Dictionary={}
+var retained_reference_toes:Dictionary={}
+var probe_anchors:Dictionary={}
+var probe_rotations:Dictionary={}
 const MAX_TRANSLATION:=.058
 const MAX_ANCHOR_DRIFT:=.034
 
@@ -97,6 +102,71 @@ func finish_probe()->void:
 			actor.rig.set_bone_pose_rotation(b,jog_baseline[b])
 		jog_baseline.clear()
 		actor.apply_constraints()
+
+func supported_chain()->Array:
+	return ["hips","leftUpperLeg","leftLowerLeg","leftFoot","leftToes",
+		"rightUpperLeg","rightLowerLeg","rightFoot","rightToes"]
+
+func restore_retained_support()->void:
+	for index in retained_support_pose:
+		var transform:Array=retained_support_pose[index]
+		actor.rig.set_bone_pose_rotation(index,transform[0])
+		actor.rig.set_bone_pose_position(index,transform[1])
+	if not retained_support_pose.is_empty():actor.apply_constraints()
+
+func retain_supported_probe(measured:Dictionary)->Dictionary:
+	# This is a continuation of safe whole-body exploration, never a footfall.
+	# A provisional pose is not carried when a floor anchor moved or was lost.
+	if measured.is_empty() or measured.get("intervened",true):return measured
+	var before:Array=measured.get("start_stance",[])
+	var after:Array=measured.get("end_stance",[])
+	if before.size()!=10 or after.size()!=10 or temporary_offset.length()<.001:return measured
+	var drift:Dictionary=measured.get("anchor_drift_per_foot_m",{})
+	var held:=0
+	for side in ["left","right"]:
+		var i:=4 if side=="left" else 9
+		if float(before[i])==1.:
+			if float(after[i])!=1. or not drift.has(side) or float(drift[side])>.008:
+				return measured
+			if not probe_anchors.has(side):return measured
+			var reference:Vector3=retained_reference_toes.get(side,probe_anchors[side])
+			var toe:=point(side+"Toes")
+			if Vector2(reference.x-toe.x,reference.z-toe.z).length()>.012:return measured
+			if float(after[i-1])<-.012:return measured
+			held+=1
+	if held<1 or float(measured.get("support_pivot_drift_m",1.))>.008:return measured
+	var end:Vector3=actor.avatar.global_position
+	var start:Vector3=end-temporary_offset
+	var pose:Dictionary={}
+	for name in supported_chain():
+		if not actor.indices.has(name):return measured
+		var index:int=actor.indices[name]
+		var angle:Quaternion=actor.rig.get_bone_pose_rotation(index)
+		if not probe_rotations.has(index):return measured
+		var reference:Quaternion=retained_reference_angles.get(index,probe_rotations[index])
+		if angle.angle_to(reference)>.15:return measured
+		pose[index]=[angle,actor.rig.get_bone_pose_position(index)]
+	if retained_reference_toes.is_empty():
+		retained_reference_toes=probe_anchors.duplicate()
+		retained_reference_angles=probe_rotations.duplicate()
+	retained_support_pose=pose
+	# Consume the temporary undo rather than claiming a sampled offset stayed.
+	temporary_offset=Vector3.ZERO
+	var output:=measured.duplicate(true)
+	output["persisted_position"]=true
+	output["start_origin_m"]=[start.x,start.y,start.z]
+	output["end_origin_m"]=[end.x,end.y,end.z]
+	return output
+
+func release_retained_support()->void:
+	if retained_support_pose.is_empty():return
+	# The existing leg solver may resume control without sliding the stance feet.
+	restore_retained_support()
+	for side in ["left","right"]:
+		var key:String=side+"Foot"
+		actor.motor.hold_anchor[side]=actor.rig.get_bone_global_pose(actor.indices[key]).origin
+	retained_support_pose.clear()
+
 
 func resolve_position(anchors:Dictionary)->Dictionary:
 	# Position-based no-slip constraint at currently supporting toe probes.
@@ -292,6 +362,12 @@ func jog(offsets:Dictionary)->Dictionary:
 func explore(values:Variant,intensity:float)->Dictionary:
 	finish_probe()
 	if not (values is Array) or values.size()!=JOINTS.size() or not surface_ready:return {}
+	probe_anchors={"left":point("leftToes"),"right":point("rightToes")}
+	probe_rotations={}
+	for k in supported_chain():
+		var index:int=actor.indices.get(k,-1)
+		if index<0:return {}
+		probe_rotations[index]=actor.rig.get_bone_pose_rotation(index)
 	return _apply_channels(JOINTS,values,intensity)
 
 func _apply_channels(channels:Array,values:Array,intensity:float)->Dictionary:

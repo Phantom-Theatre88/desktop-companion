@@ -1389,6 +1389,7 @@ func _process(raw_dt:float) -> void:
 		if os_free:payload["free_body"]={"heading":avatar.rotation.y}
 		if autonomous_layout:payload["room_mobility"]={"heading":avatar.rotation.y}
 		if autonomous_layout:
+			whole.restore_retained_support()
 			payload["own_body_sense"]=own_body_sense()
 			payload["whole_support"]=whole.sample_contact()
 		write("seen",payload)
@@ -1399,7 +1400,10 @@ func _process(raw_dt:float) -> void:
 		var command:Variant=read("intent")
 		if command is Dictionary and int(command.step)==step:
 			received=command
-			if whole!=null:whole.finish_probe()
+			if whole!=null:
+				whole.finish_probe()
+				if str(received.intent)!="sense_body" or not received.has("whole_trial"):
+					whole.release_retained_support()
 			daily_motion_seq=0
 			daily_motion_key=""
 			daily_motion_observed_at=0.
@@ -1838,6 +1842,9 @@ func _process(raw_dt:float) -> void:
 		var exploring:bool=autonomous_layout and motor_on and body_on and str(received.intent) in ["sense_body","change_view"]
 		if whole!=null and (not exploring or not received.has("whole_trial")):
 			whole.finish_probe()
+		if exploring and received.has("whole_trial") and whole!=null:
+			whole.finish_probe()
+			whole.restore_retained_support()
 		if exploring and received.has("whole_trial") and whole!=null and timer>.12:
 			var measurement:Dictionary=whole.explore(received.whole_trial,smoothstep(.12,.67,timer))
 			if timer>=.69 and not measurement.is_empty():
@@ -2050,7 +2057,10 @@ func _process(raw_dt:float) -> void:
 			if autonomous_layout and status=="observed" and str(received.intent)=="inspect" and objects.has(target):
 				var relative:Vector3=objects[target]-avatar.position
 				inspection_view={"relative_m":[relative.x,relative.y,relative.z]}
-			if whole!=null:whole.finish_probe()
+			if whole!=null:
+				if str(received.intent)=="sense_body" and received.has("whole_trial") and motor_on and body_on and not new_cart_notice() and not room_prop_contacts_body():
+					whole_sample=whole.retain_supported_probe(whole_sample)
+				whole.finish_probe()
 			var step_readback:Dictionary={}
 			if str(received.intent)=="step_effect":
 				status="step_no_controller"
