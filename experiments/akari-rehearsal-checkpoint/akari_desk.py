@@ -169,6 +169,24 @@ class Partner:
             raise ValueError("unrecognized Brain reply")
         return v
 
+    def room_conversation(self, message):
+        """Ordinary local talk, with no project scope or authority to act."""
+        message=message.strip()
+        if not 1<=len(message)<=520 or not message.isprintable():
+            raise ValueError("会話は1〜520文字のテキストで入力してください")
+        self._partner_seen_at=self.social.contact()
+        snapshot={key:round(getattr(self.ghost.runtime,key),3) for key in
+                  ("mood","comfort","social","affection","curiosity","boredom","sleepiness","attention")}
+        self.ghost.checkpoint(at_ms=self._partner_seen_at)
+        try:
+            proposed=self.call({"owner":message,"heart":snapshot,"approved_files":[]})
+        except (OSError,RuntimeError,ValueError,KeyError,TypeError):
+            return None
+        if proposed["op"] not in {"answer","ask"} or proposed["file"] or proposed["field"]:
+            return None
+        reply=proposed["reply"].strip()
+        return {"text":reply} if reply else None
+
     def turn(self, project, message, on_step=lambda *args:None, *, draft_requested=False):
         message=message.strip()
         if not 1<=len(message)<=520 or not message.isprintable():

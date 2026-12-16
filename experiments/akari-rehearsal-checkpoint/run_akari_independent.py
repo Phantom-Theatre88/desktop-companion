@@ -719,7 +719,7 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
             world = open_world(folder/('original-room-environment' if original_room else 'rehearsal-environment' if rehearsal else 'environment'))
             brain_options={'context_tokens':DESK_CONTEXT_TOKENS} if desk_project and brain_factory is BrainEngine else {}
             with brain_factory(folder/'local-brain.log',**brain_options) as brain:
-                desk=Partner(folder,brain,ghost) if desk_project else None
+                desk=Partner(folder,brain,ghost) if desk_project or original_room else None
                 stdin_buffer=b""
                 def input_waiting():
                     return bool(b"\n" in stdin_buffer or
@@ -743,9 +743,10 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                         return "" if stream is None else None
                     return line.decode("utf-8",errors="strict")
                 queued=[]
-                if desk:
+                if desk_project:
                     with Inbox(folder) as box:box.history(desk_project)
-                    print(f"AKARI ｜ {desk_project} ｜ 同じGhostで身体とテキストが起動。",flush=True)
+                if desk:
+                    print(f'AKARI ｜ {desk_project or "部屋"} ｜ 同じGhostで身体とテキストが起動。',flush=True)
                 async with CharacterPort(ipc) as port, _Body(godot, headless, ipc, world, rehearsal=rehearsal,free_body=free_body) as app:
                     heart_seq=0
                     last_free=None
@@ -788,7 +789,13 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                                     else:
                                         lesson=lesson_input(line) if not rehearsal else None
                                         if lesson is None:
-                                            desk_project=handle_input(desk,desk_project,line,present=queued.append)
+                                            if desk_project or line.startswith(":project "):
+                                                desk_project=handle_input(desk,desk_project,line,present=queued.append)
+                                            elif line.startswith(":"):
+                                                raise ValueError("この部屋では作業資料を開いていません。扱うには登録済みのプロジェクトを選んでください。")
+                                            else:
+                                                response=desk.room_conversation(line)
+                                                if response:queued.append(response)
                                 except (ValueError,MemoryUnavailable) as error:
                                     print(f"AKARI > {error}",flush=True)
                         intake = await asyncio.to_thread(inbox_step, folder, brain)
