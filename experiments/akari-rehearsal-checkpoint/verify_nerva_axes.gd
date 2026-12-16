@@ -15,8 +15,7 @@ func _initialize() -> void:
 
 func snapshot(stage:Node3D) -> Dictionary:
 	var values:Dictionary={}
-	for channel in Whole.JOINTS:
-		var key:String=channel[0]
+	for key in stage.indices:
 		values[key]=stage.rig.get_bone_pose_rotation(stage.indices[key]).normalized()
 	return values
 
@@ -43,25 +42,31 @@ func run() -> void:
 	var baseline:=snapshot(stage)
 	var original_root:Vector3=stage.avatar.global_position
 	var count:=0
-	for i in Whole.JOINTS.size():
-		var part:String=Whole.JOINTS[i][0]
-		var axis:Vector3=Whole.JOINTS[i][1]
+	var tests:Array=[]
+	var inventory:=motor.joint_inventory()
+	for part in inventory:
+		for i in inventory[part].size():
+			tests.append([part,i,inventory[part][i]])
+	for test in tests:
+		var part:String=test[0]
+		var i:int=test[1]
+		var axis:Vector3=test[2]
 		var signs:Array=[]
 		for sgn in [-1.,1.]:
 			for key in baseline:
 				stage.rig.set_bone_pose_rotation(stage.indices[key],baseline[key])
 			stage.apply_constraints()
 			var values:Array=[]
-			values.resize(Whole.JOINTS.size())
+			values.resize(inventory[part].size())
 			values.fill(0.)
 			values[i]=sgn*MAG
 			var before:=snapshot(stage)
-			var receipt:=motor.explore(values,1.)
+			var receipt:=motor.jog({part:values})
 			var after:=snapshot(stage)
 			var relative:Quaternion=(before[part].inverse()*after[part]).normalized()
 			var error:=relative.angle_to(Quaternion(axis,sgn*MAG))
 			var measured:Array=receipt.get("joint_rotation_delta",{}).get(part,[])
-			var readback_ok:bool=receipt.get("joint_rotation_delta",{}).size()==baseline.size() and measured.size()==4
+			var readback_ok:bool=receipt.get("joint_rotation_delta",{}).size()==1 and measured.size()==4
 			if readback_ok:
 				var q:=Quaternion(float(measured[0]),float(measured[1]),float(measured[2]),float(measured[3]))
 				readback_ok=absf(q.length()-1.)<.00001 and q.angle_to(relative)<TOL
@@ -71,7 +76,11 @@ func run() -> void:
 					leakage=maxf(leakage,before[key].angle_to(after[key]))
 			var moved:=Vector3(relative.x,relative.y,relative.z).dot(axis)*signf(relative.w)
 			motor.finish_probe()
-			var ok:bool=receipt.get("intervened",true)==false and readback_ok and error<TOL and leakage<TOL and moved*sgn>0. and stage.avatar.global_position.distance_to(original_root)<.0001
+			var restored:=snapshot(stage)
+			var reversion:=0.
+			for key in before:
+				reversion=maxf(reversion,before[key].angle_to(restored[key]))
+			var ok:bool=receipt.get("intervened",true)==false and readback_ok and error<TOL and leakage<TOL and reversion<TOL and moved*sgn>0. and stage.avatar.global_position.distance_to(original_root)<.0001
 			signs.append({"requested_deg":rad_to_deg(sgn*MAG),"measured_deg":rad_to_deg(2.*asin(clampf(moved,-1.,1.))),"intervened":receipt.get("intervened"),"other_joint_max_deg":rad_to_deg(leakage),"pass":ok})
 		if signs[0].pass and signs[1].pass:
 			count+=1
@@ -89,7 +98,10 @@ func run() -> void:
 	var restored:=snapshot(stage)
 	for part in baseline:
 		safe_reject=safe_reject and baseline[part].angle_to(restored[part])<TOL
+	var unknown:Dictionary=motor.jog({"missing":[MAG]})
+	var jog_range:Dictionary=motor.jog({"leftHand":[Whole.LIMIT+.01]})
+	safe_reject=safe_reject and unknown.is_empty() and jog_range.is_empty()
 	print("OUT_OF_RANGE_REJECTED=",safe_reject)
-	print("STEP_0_1 ",count,"/",Whole.JOINTS.size()," axes; ",baseline.size()," parts; ",stage.indices.size()," mapped bones")
-	quit(0 if count==Whole.JOINTS.size() and safe_reject else 1)
+	print("STEP_0_1 ",count,"/",tests.size()," axes; ",inventory.size()," parts; ",stage.indices.size()," mapped bones")
+	quit(0 if count==55 and tests.size()==55 and inventory.size()==54 and baseline.size()==54 and safe_reject else 1)
 

@@ -14,6 +14,7 @@ var actor:Node3D
 var calibrated:Dictionary={}
 var surface_ready:=false
 var temporary_offset:=Vector3.ZERO
+var jog_baseline:Dictionary={}
 const MAX_TRANSLATION:=.058
 const MAX_ANCHOR_DRIFT:=.034
 
@@ -91,6 +92,11 @@ func finish_probe()->void:
 	if temporary_offset.length_squared()>0.:
 		actor.avatar.global_position-=temporary_offset
 		temporary_offset=Vector3.ZERO
+	if not jog_baseline.is_empty():
+		for b in jog_baseline:
+			actor.rig.set_bone_pose_rotation(b,jog_baseline[b])
+		jog_baseline.clear()
+		actor.apply_constraints()
 
 func resolve_position(anchors:Dictionary)->Dictionary:
 	# Position-based no-slip constraint at currently supporting toe probes.
@@ -116,19 +122,81 @@ func resolve_position(anchors:Dictionary)->Dictionary:
 	return {"supported":max_error<=MAX_ANCHOR_DRIFT,"offset":correction,
 		"anchor_drift_m":max_error,"anchor_drift_per_foot_m":drift,"anchor_count":candidates.size()}
 
+## A separate NERVA calibration port. Existing motor learning remains 14 inputs.
+## No path, animation sequence, or policy is defined here.
+func joint_inventory()->Dictionary:
+	var result:Dictionary={}
+	for channel in JOINTS:
+		var part:String=channel[0]
+		if not actor.indices.has(part):continue
+		if not result.has(part):result[part]=[]
+		result[part].append(channel[1])
+	if actor.rig==null:return result
+	for part in actor.indices:
+		if result.has(part):continue
+		var reference:=Vector3.RIGHT
+		if part in ["leftShoulder","rightShoulder"]:
+			reference=Vector3.FORWARD
+		elif part in ["leftEye","rightEye"]:
+			reference=Vector3.UP
+		elif part.begins_with("left") or part.begins_with("right"):
+			var side:="left" if part.begins_with("left") else "right"
+			var suffix:String=part.substr(side.length())
+			# Wrist and finger bend axes follow the measured width across the palm.
+			# Project off each finger segment so an offset bends it rather than twisting it.
+			if suffix=="Hand" or suffix.begins_with("Thumb") or suffix.begins_with("Index") or suffix.begins_with("Middle") or suffix.begins_with("Ring") or suffix.begins_with("Little"):
+				if not actor.indices.has(side+"IndexProximal") or not actor.indices.has(side+"LittleProximal"):continue
+				var width:=point(side+"LittleProximal")-point(side+"IndexProximal")
+				var i:int=actor.indices[part]
+				var distal:Vector3=point(part)-actor.rig.to_global(actor.rig.get_bone_global_pose(actor.rig.get_bone_parent(i)).origin)
+				if suffix=="Hand":distal=point(side+"IndexProximal")-point(part)
+				if distal.length_squared()<.000001 or width.length_squared()<.000001:continue
+				width=width.slide(distal.normalized())
+				if width.length_squared()<.000001:continue
+				reference=(actor.avatar.global_basis.inverse()*width).normalized()
+		var pose:Transform3D=actor.rig.get_bone_global_pose(actor.indices[part])
+		var pivot:Basis=(actor.rig.global_basis*pose.basis).orthonormalized()
+		result[part]=[(pivot.inverse()*(actor.avatar.global_basis*reference)).normalized()]
+	return result
+
+func jog(offsets:Dictionary)->Dictionary:
+	finish_probe()
+	if offsets.is_empty() or not surface_ready:return {}
+	var inventory:=joint_inventory()
+	var channels:Array=[]
+	var values:Array=[]
+	for part in offsets:
+		if not inventory.has(part) or not offsets[part] is Array:return {}
+		var axes:Array=inventory[part]
+		if offsets[part].size()!=axes.size():return {}
+		for i in axes.size():
+			channels.append([part,axes[i]])
+			values.append(offsets[part][i])
+	var saved:Dictionary={}
+	for part in offsets:
+		var i:int=actor.indices[part]
+		saved[i]=actor.rig.get_bone_pose_rotation(i)
+	var measured:=_apply_channels(channels,values,1.)
+	if measured.get("intervened",true)==false:jog_baseline=saved
+	return measured
+
 func explore(values:Variant,intensity:float)->Dictionary:
 	finish_probe()
 	if not (values is Array) or values.size()!=JOINTS.size() or not surface_ready:return {}
+	return _apply_channels(JOINTS,values,intensity)
+
+func _apply_channels(channels:Array,values:Array,intensity:float)->Dictionary:
+	if not is_finite(intensity) or intensity<0. or intensity>1.:return {}
 	var base:Dictionary={}
 	var before:Array[Vector3]=[]
 	for site in SITES:before.append(point(site))
 	var support0:=sample_contact()
 	if support0.is_empty() or support0["hip_support_margin_m"]==null:return {}
-	for i in JOINTS.size():
+	for i in channels.size():
 		var v:Variant=values[i]
 		if not (v is float or v is int) or not is_finite(float(v)) or absf(float(v))>LIMIT:return {}
-	for i in JOINTS.size():
-		var channel:Array=JOINTS[i]
+	for i in channels.size():
+		var channel:Array=channels[i]
 		var b:int=actor.indices[channel[0]]
 		var old:Quaternion=actor.rig.get_bone_pose_rotation(b)
 		if not base.has(b):base[b]=old
@@ -148,20 +216,20 @@ func explore(values:Variant,intensity:float)->Dictionary:
 		finish_probe()
 		for b in base:actor.rig.set_bone_pose_rotation(b,base[b])
 		actor.apply_constraints()
-		return {"intervened":true,"support":support1,"input_count":JOINTS.size()}
+		return {"intervened":true,"support":support1,"input_count":channels.size()}
 	for i in SITES.size():
 		var v:Vector3=actor.avatar.global_basis.inverse()*(point(SITES[i])-before[i])
 		displacement.append_array([v.x,v.y,v.z])
 	# Read the applied local rotation after rig constraints; never echo the inputs.
 	# A quaternion represents the actual combined rotation of a multi-axis bone.
 	var joint_delta:Dictionary={}
-	for channel in JOINTS:
+	for channel in channels:
 		var key:String=channel[0]
 		if joint_delta.has(key):continue
 		var b:int=actor.indices[key]
 		var q:Quaternion=(base[b].inverse()*actor.rig.get_bone_pose_rotation(b)).normalized()
 		joint_delta[key]=[q.x,q.y,q.z,q.w]
-	return {"intervened":false,"displacement_m":displacement,"support":support1,"input_count":JOINTS.size(),
+	return {"intervened":false,"displacement_m":displacement,"support":support1,"input_count":channels.size(),
 		"joint_rotation_delta":joint_delta,
 		"root_delta_m":[correction.x,correction.y,correction.z],"support_pivot_count":solve.anchor_count,
 		"support_pivot_drift_m":solve.anchor_drift_m,"persisted_position":false,"start_stance":support0.stance_state,
