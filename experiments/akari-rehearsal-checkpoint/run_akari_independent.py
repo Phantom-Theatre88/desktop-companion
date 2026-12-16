@@ -30,6 +30,7 @@ from ghost_goals import Focus
 from self_direction import propose, validate, UNAVAILABLE
 from independent_experience import ExperienceIndex
 from view_memory import ViewMemory
+from body_learning import BodyLearning
 from outcome_evidence import evidence as outcome_evidence, for_ghost
 from object_attunement import ObjectAttunement
 from motor_practice import MotorPractice
@@ -79,6 +80,8 @@ class IndependentGhost(EmbodiedGhost):
         super().__init__(path, at_ms=at_ms, resume_elapsed=False)
         self.experience=ExperienceIndex(self.memory.db)
         self.views=ViewMemory(self.memory.db)
+        self.proprioception=BodyLearning(self.memory.db)
+        self.learn_body=True
         self.object_attunement=ObjectAttunement(self.memory.db)
         self.last_scene=None
         db=self.memory.db
@@ -108,7 +111,7 @@ class IndependentGhost(EmbodiedGhost):
                 and memory.get('object')==d['object'] and memory.get('world_status') in UNAVAILABLE):
             self.focus=None
             d={**d,'intent':'inspect','reason':'change_how_i_observe_after_failed_approach'}
-        if d['intent']=='approach' and not self.can_approach(seen,d['object']):
+        if d['intent']=='approach' and ('room_heading' in seen or not self.can_approach(seen,d['object'])):
             if self.focus:self.focus.purpose='inspect'
             d={**d,'intent':'inspect','reason':'inspection_without_approach_until_clear'}
         idea, rejection=validate(self.proposal, seen['visible'], {} if reopened else memory,
@@ -117,12 +120,10 @@ class IndependentGhost(EmbodiedGhost):
                if v['status']=='no_new_visual_evidence' and v['looks_from_same_view']>=2}
         stalled=((d['intent']=='inspect' and d['object'] in stale) or
                  (d['intent']=='wait' and idea and idea.verb=='inspect' and idea.target in stale))
-        if (idea and idea.verb=='reposition' and seen['brain_context']['priority']!='human_safety'
-                and not d.get('stopped') and (idea.target=='' or idea.target in stale or at>=self.deferred.get(idea.target,0))):
-            self.focus=Focus(idea.target,at,'inspect',seen['place']) if idea.target else None
-            return {'intent':'reposition','object':idea.target,'purpose':idea.purpose,
-                    'choice_source':'brain_ghost','reason':'self_formulated_purpose_accepted_by_ghost',
-                    'room_stride':{'turn_deg':idea.turn_deg,'stride_cm':idea.stride_cm}}
+        if (idea and idea.verb=='sense_body' and 'room_heading' in seen
+                and not d.get('stopped') and seen['brain_context']['priority']!='human_safety'):
+            self.focus=None
+            return {'intent':'sense_body','object':'','purpose':idea.purpose,'choice_source':'brain_ghost'}
         if stalled and not d.get('stopped'):
             # Retire only this way of looking. No alternative is invented by
             # the runner, and a fresh observation can make this focus useful.
@@ -180,21 +181,6 @@ class IndependentGhost(EmbodiedGhost):
                 "body_intervention_then":past.get("intervention")})
         return history[:3]
 
-    def mobility_history(self, seen):
-        """Read back actual choices and body measurements, not route directions."""
-        rows=self.memory.db.execute("""SELECT evidence FROM independent_change WHERE room=?
-            ORDER BY at_ms DESC,rowid DESC LIMIT 24""",(seen["place"],))
-        memories=[]
-        for (raw,) in rows:
-            evidence=json.loads(raw)
-            motion=evidence.get("movement_attempt")
-            if not isinstance(motion,dict):
-                continue
-            memories.append({"when":"previously_observed","attempt":motion,
-                "status":evidence["world"]["status"],"body":evidence["body"],
-                "intervention":evidence["intervention"]})
-        return memories[:4]
-
     def receive(self, body):
         live=body.get('daily_motion') or {}
         revision=live.get('revision') or {}
@@ -213,23 +199,6 @@ class IndependentGhost(EmbodiedGhost):
             self.pending=None
             return True
         free=body.get('free_motion')
-        if self.pending is not None and self.pending[2]['intent']=='reposition':
-            decision=self.pending[2]
-            if (body.get('id')!=decision['id'] or body.get('object')!=decision['object']
-                    or body.get('constraints_ok') is not True or not isinstance(free,dict)
-                    or free.get('result') not in {'stepped','turned','blocked','body_unavailable'}):
-                return False
-            distance=free.get('distance')
-            if free['result']!='body_unavailable' and (
-                    type(distance) not in (int,float) or not math.isfinite(distance) or not 0<=distance<=.33):
-                return False
-            if free['result']=='blocked':
-                self.outcome_affect('path_interrupted',{'distance_advanced_m':distance})
-                self.heart.observe(HeartSnapshot(self.runtime.mood,self.runtime.comfort,self.runtime.elapsed_ms))
-            elif free['result'] in {'stepped','turned'}:
-                self.runtime.last_meaningful_ms=self.runtime.elapsed_ms
-            self.pending=None
-            return True
         if free and self.pending is not None and self.pending[2]['intent']=='approach':
             decision=self.pending[2]
             if (body.get('id')!=decision['id'] or body.get('object')!=decision['object']
@@ -282,8 +251,8 @@ async def decide(ghost, brain, seen, previous, uid):
     packet['observed_priority']=memo['priority']
     if 'room_heading' in seen:
         packet['body_heading_deg']=seen['room_heading']
-        packet['remembered_movements']=ghost.mobility_history(seen)
         packet['view_history']=seen['view_history']
+        packet['embodied_experience_count']=ghost.proprioception.samples()
     engine=brain.form_purpose if hasattr(brain,'form_purpose') else lambda packet:propose(brain,packet)
     ghost.proposal=await asyncio.to_thread(engine,packet)
     try:
@@ -375,7 +344,7 @@ def allows_desk_talk(command, seen, *, unsolicited=True):
     if (command["intent"] in {"protective_hold", "cart_avoid", "cart_watch", "yield"}
             or seen.get("brain_context", {}).get("priority") == "human_safety"):
         return False
-    return not unsolicited or command["intent"] in {"wait", "inspect", "approach", "reposition", "acknowledge"}
+    return not unsolicited or command["intent"] in {"wait", "inspect", "approach", "sense_body", "acknowledge"}
 
 
 def accept(ghost, body, command):
@@ -401,21 +370,27 @@ def accept(ghost, body, command):
     ghost.checkpoint(at_ms=at)
     summary={k:v for k,v in feedback.items() if k in RESULT_FIELDS}
     summary['evidence']=receipt
+    if command.get('intent')=='sense_body':
+        inputs=command.get('motor_sample')
+        received=feedback.get('body_sample')
+        actual=ghost.proprioception.observed(received,inputs)
+        if actual and receipt['intervention']=='none_reported':
+            prediction=ghost.proprioception.predict(actual[0])
+            saved=ghost.learn_body and ghost.proprioception.remember(command['id'],received,inputs)
+            summary['proprioception']={'angles_rad':actual[0],'hand_shift_m':actual[1],
+                                      'prediction_before':prediction,'saved':saved,
+                                      'effect_goal_m':command.get('learning_effect_goal'),
+                                      'retained_samples':ghost.proprioception.samples()}
     if observation_state:
         summary['inspection_progress']=observation_state['progress']
     if isinstance(feedback.get('inspected_detail'),str) and feedback['inspected_detail'] in {'marks_out_of_range','marks_in_range'}:
         summary['observed_detail']=feedback['inspected_detail']
-    if command.get('intent')=='reposition':
-        summary['attempted_movement']=command.get('room_stride')
-        if isinstance(summary['attempted_movement'],dict):
-            receipt['movement_attempt']={**summary['attempted_movement'],
-                                         'purpose':str(command.get('purpose',''))[:140]}
     summary.update(place=(ghost.last_scene or {}).get('place','akari-room'),verb=command['intent'],purpose=command.get('purpose',''),
                    choice_source=command.get('choice_source','ghost'))
     with ghost.memory.db as db:
         db.execute("INSERT OR REPLACE INTO independent_outcome VALUES (1,?)",
                    (json.dumps(summary,ensure_ascii=False),))
-        if (receipt.get('movement_attempt') or receipt['intervention']!='none_reported'
+        if (receipt['intervention']!='none_reported'
                 or receipt['world']['event'] in {'route_interrupted','premise_changed'}
                 or receipt['motion_revision'] is not None
                 or receipt['ghost']['withdrawn_target'] is not None):
@@ -493,6 +468,7 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
         with Inbox(folder) as box:clear_interrupted(box)
         token = secrets.token_hex(8)
         ghost = IndependentGhost(folder/'ghost.sqlite3')
+        ghost.learn_body=motor_mode=='train'
         walking = MotorPractice(ghost.memory.db,motor_mode,version=7)
         tracking = CartPractice(ghost.memory.db,motor_mode)
         free_practice=FreePractice(ghost.memory.db) if free_body else None
@@ -572,6 +548,11 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                         await take_critique()
                         command = await decide(ghost, brain, seen, previous, f'{token}-{step}')
                         await take_critique()
+                        if not rehearsal and command['intent']=='sense_body' and motor_mode!='off':
+                            keys,aim=ghost.proprioception.plan() if ghost.learn_body else (ghost.proprioception.explore(),None)
+                            command={**command,'motor_sample':keys}
+                            # The internal measured-effect goal is not a Character instruction.
+                            if aim is not None:command['learning_effect_goal']=aim
                         free_plan=free_practice.choose(seen,command) if free_practice else None
                         if free_plan:
                             command={**command,'free_stride':{k:free_plan[k] for k in ('turn','length')}}
@@ -623,7 +604,7 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
                                 _, packet, media, _ = presentation
                                 command = {**command,'speech':[packet],'speech_media':media}
                         if stop.is_set() or (folder/'STOP').exists():break
-                        await port.send('intent', command)
+                        await port.send('intent',{k:v for k,v in command.items() if k!='learning_effect_goal'})
                         duration = presentation[2].get('duration',0.) if presentation else 0.
                         deadline=min(75., max(18., float(duration)+6.))
                         if not rehearsal and command['intent']=='approach':

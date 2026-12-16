@@ -39,17 +39,14 @@ class ViewProgress(unittest.IsolatedAsyncioTestCase):
 
     @unittest.skipUnless(os.environ.get("AKARI_TEST_GODOT") and
         (Path(__file__).parent/"assets"/"pixiv-baseline.vrm").is_file(), "requires Godot and avatar")
-    async def test_real_body_distinguishes_repeat_and_accepts_nonforced_alternative(self):
-        for alternative in ('keep_looking','choose_other_position'):
+    async def test_real_body_distinguishes_repeat_without_forcing_movement(self):
+        for alternative in ('keep_looking',):
             with self.subTest(alternative=alternative), TemporaryDirectory() as temp:
                 class Trial(BrainDouble):
                     def form_purpose(self, packet):
                         previous=packet.get('view_history',[])
                         if previous and previous[0]['looks_from_same_view']>=2:
                             assert previous[0]['previous_unresolved']=='marks_still_out_of_range'
-                            if alternative=='choose_other_position':
-                                return {'verb':'reposition','target':'fixture_label',
-                                        'purpose':'I want a different view','turn_deg':48,'stride_cm':20}
                         return {'verb':'inspect','target':'fixture_label','purpose':'See the label'}
                 folder=Path(temp)
                 world=open_world(folder/"environment")
@@ -66,11 +63,6 @@ class ViewProgress(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(await run(folder,os.environ['AKARI_TEST_GODOT'],True,3,Trial,motor_mode='frozen'),3)
                 assert [r.get('inspection_progress') for r,c in results[:2]]==['view_or_evidence_changed','no_new_visual_evidence'], results
                 last,command=results[-1]
-                if alternative=='choose_other_position':
-                    self.assertEqual(last['verb'],'reposition')
-                    self.assertGreater(last['evidence']['body']['displacement_xz_m'][0],.09)
-                else:
-                    self.assertEqual(last['verb'],'wait')
-                    self.assertEqual(command['reason'],'same_view_yielded_no_new_evidence')
-                    self.assertIsNone(last['evidence']['body']['travel_m'])
-
+                self.assertEqual(last['verb'],'wait')
+                self.assertEqual(command['reason'],'same_view_yielded_no_new_evidence')
+                self.assertIsNone(last['evidence']['body']['travel_m'])

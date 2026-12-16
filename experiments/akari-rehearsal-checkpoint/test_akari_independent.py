@@ -176,9 +176,9 @@ class Contract(unittest.TestCase):
                 if "工程.txtの搬入時刻" not in text:
                     raise AssertionError("owner request not delivered to Brain")
             def form_purpose(self,p):
-                thing=next((o for o in p['visible'] if o.get('route_observed')=='clear'),None)
+                thing=next((o for o in p['visible'] if o['id']=='fixture_label'),None)
                 if not thing:return None
-                return {'verb':'approach','target':thing['id'],'purpose':'Read a visible object at a useful distance'}
+                return {'verb':'inspect','target':thing['id'],'purpose':'Look at the visible object'}
         with tempfile.TemporaryDirectory() as tmp:
             folder=Path(tmp)
             BrainDouble.calls.clear()
@@ -187,14 +187,10 @@ class Contract(unittest.TestCase):
                 box.register("劇場", folder, ["工程.txt"])
                 work_id = box.say("劇場", "工程.txtの搬入時刻を教えて")
             self.assertEqual(asyncio.run(run(folder,os.environ['AKARI_TEST_GODOT'],True,3,LiveTestBrain)),3)
-            self.assertEqual(BrainDouble.calls[1]['previous_body']['world_status'],'approached')
+            self.assertEqual(BrainDouble.calls[1]['previous_body']['world_status'],'observed')
             evidence=BrainDouble.calls[1]['previous_body']['evidence']
-            self.assertEqual(evidence['motion_observations'],1)
+            self.assertIsNone(evidence['body']['travel_m'])
             self.assertIsNone(evidence['motion_revision'])
-            self.assertEqual(BrainDouble.calls[1]['previous_body']['choice_source'],'brain_ghost')
-            self.assertEqual(BrainDouble.calls[1]['previous_body']['motor_learning']['state'],'recorded')
-            with closing(sqlite3.connect(folder/'ghost.sqlite3')) as db:
-                self.assertEqual(db.execute('SELECT COUNT(*) FROM nerve_practice WHERE version=7').fetchone()[0],1)
             self.assertEqual(asyncio.run(run(folder,os.environ['AKARI_TEST_GODOT'],True,2,LiveTestBrain)),2)
             with closing(sqlite3.connect(folder/'ghost.sqlite3')) as db:
                 self.assertEqual(db.execute('SELECT COUNT(*) FROM clock_checkpoint').fetchone()[0],1)

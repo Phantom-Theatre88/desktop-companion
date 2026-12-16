@@ -1,98 +1,87 @@
-import json
+import math
+import sqlite3
 import os
 from pathlib import Path
-from tempfile import TemporaryDirectory
+import random
 import unittest
-from unittest.mock import patch
+from tempfile import TemporaryDirectory
 from contextlib import closing
+from unittest.mock import patch
 
 from run_akari_independent import IndependentGhost, accept, run
-from nerva.self_direction import validate, propose
-from nerva.ollama_local import schema_for
+from nerva.self_direction import validate
+from nerva.body_learning import BodyLearning
 from test_akari_independent import BrainDouble
-from world_clock import open_world
 
-def proposal(turn, stride):
-    return {"verb":"reposition","target":"","purpose":"look from a different place",
-            "turn_deg":turn,"stride_cm":stride}
+class BodyLearningTest(unittest.IsolatedAsyncioTestCase):
+    def test_ordinary_brain_cannot_select_built_in_movement(self):
+        visible=[{'id':'a','visibility':'visible','route_observed':'clear'}]
+        self.assertIsNone(validate({'verb':'approach','target':'a','purpose':'see it'},visible,{},mobility=True)[0])
+        self.assertIsNone(validate({'verb':'reposition','target':'a','purpose':'see it'},visible,{},mobility=True)[0])
+        self.assertIsNone(validate({'verb':'sense_body','target':'a','purpose':'see it'},visible,{},mobility=True)[0])
+        self.assertEqual(validate({'verb':'sense_body','target':'','purpose':'understand my body'},visible,{},mobility=True)[0].verb,'sense_body')
 
-class MobilityTest(unittest.IsolatedAsyncioTestCase):
-    def test_boundary(self):
-        self.assertIsNone(validate(proposal(45,20),[],{})[0])
-        self.assertIsNone(validate(proposal(91,20),[],{},mobility=True)[0])
-        self.assertIsNone(validate(proposal(40,True),[],{},mobility=True)[0])
-        self.assertIsNone(validate(proposal(0,0),[],{},mobility=True)[0])
-        self.assertIsNone(validate({**proposal(60,20),"target":"not-seen"},[],{},mobility=True)[0])
-        self.assertEqual(validate(proposal(0,-12),[],{},mobility=True)[0].stride_cm,-12)
+    def test_no_experience_from_an_intervention_or_unverified_motion(self):
+        with TemporaryDirectory() as temp:
+            ghost=IndependentGhost(Path(temp)/"ghost.sqlite3")
+            with closing(ghost.memory):
+                m=ghost.proprioception
+                self.assertIsNone(m.predict([.1,0.]))
+                self.assertFalse(m.remember("invalid",{"intervened":True,"angles_rad":[.1,0.],"hand_shift_m":[.02,0.,0.]},[.1,0.]))
+                self.assertFalse(m.remember("wrong-angle",{"intervened":False,"angles_rad":[.08,.08],"hand_shift_m":[.02,0.,0.]},[.1,0.]))
+                self.assertEqual(m.samples(),0)
 
-    def test_local_model_transport_exposes_only_available_body_actions(self):
-        class Capture:
-            def request(self, path, payload, timeout):
-                self.schema=schema_for(payload["grammar"])
-                return {"content":"{}"}
-        model=Capture()
-        propose(model,{})
-        self.assertNotIn("anyOf",model.schema)
-        propose(model,{"body_heading_deg":0})
-        move=model.schema["anyOf"][1]
-        self.assertEqual(move["properties"]["verb"]["enum"],["reposition"])
-        self.assertEqual(move["properties"]["stride_cm"]["minimum"],-15)
+    def test_inverse_comes_from_measurement_and_not_a_fixed_mapping(self):
+        with closing(sqlite3.connect(":memory:")) as db:
+            m=BodyLearning(db,random.Random(1))
+            self.assertIsNone(m.choose_input([.012,.0,.0]))
+            for i,(a,b) in enumerate(((.12,0.),(-.12,0.),(0.,.12),(0.,-.12))):
+                self.assertTrue(m.remember(str(i),{"intervened":False,"angles_rad":[a,b],
+                    "hand_shift_m":[b*.2,a*.21,0.]},[a,b]))
+            a,b=m.choose_input([.012,.016,0.])
+            self.assertAlmostEqual(a,.016/.21,delta=.003)
+            self.assertAlmostEqual(b,.012/.2,delta=.003)
 
     @unittest.skipUnless(os.environ.get("AKARI_TEST_GODOT") and
         (Path(__file__).parent/"assets"/"pixiv-baseline.vrm").is_file(), "requires local Godot and avatar")
-    async def test_normal_character_returns_measured_signed_displacement(self):
+    async def test_observes_real_character_and_predicts_new_inputs_after_restart(self):
         class Trial(BrainDouble):
             def form_purpose(self, packet):
-                if not packet["previous_body"]:
-                    return proposal(55,24)
-                assert packet["body_heading_deg"]==55, packet
-                actual=packet["previous_body"]["evidence"]["body"]
-                assert actual["displacement_xz_m"][0]>.12, actual
-                return proposal(0,-12)
+                return {'verb':'sense_body','target':'','purpose':'Learn what my own hand does'}
         with TemporaryDirectory() as temp:
             folder=Path(temp)
-            world=open_world(folder/"environment")
-            data=json.loads(world.read_text())
-            data["room_motion"]={"first_move_s":22.,"static_items":["fixture_label"]}
-            world.write_text(json.dumps(data))
-            receipts=[]
-            def collect(ghost, body, command):
-                receipt=accept(ghost, body, command)
-                receipts.append(receipt)
-                return receipt
-            with patch("run_akari_independent.accept",collect), patch("run_akari_independent.allows_desk_talk",return_value=False):
-                self.assertEqual(await run(folder,os.environ["AKARI_TEST_GODOT"],True,2,Trial),2)
-            first,second=[r["evidence"] for r in receipts]
-            self.assertEqual([r["verb"] for r in receipts], ["reposition","reposition"])
-            self.assertEqual(first["credit"],"self_performed")
-            self.assertAlmostEqual(first["body"]["turn_deg"],55.,places=1)
-            self.assertGreater(first["body"]["displacement_xz_m"][0],.12)
-            self.assertLess(second["body"]["displacement_xz_m"][0],-.06)
-            self.assertLess(second["body"]["displacement_xz_m"][1],-.035)
-            ghost=IndependentGhost(folder/"ghost.sqlite3")
-            with closing(ghost.memory):
-                self.assertEqual(ghost.last_body["attempted_movement"],{"turn_deg":0,"stride_cm":-12})
-                self.assertEqual(ghost.last_body["evidence"]["body"],second["body"])
-                recalled=ghost.mobility_history({"place":"akari-room"})
-                self.assertEqual([r["body"] for r in recalled],[second["body"],first["body"]])
-                self.assertEqual(ghost.mobility_history({"place":"another-room"}),[])
-
-    @unittest.skipUnless(os.environ.get("AKARI_TEST_GODOT") and
-        (Path(__file__).parent/"assets"/"pixiv-baseline.vrm").is_file(), "requires local Godot and avatar")
-    async def test_normal_body_interlock_never_credits_blocked_stride(self):
-        class Trial(BrainDouble):
-            def form_purpose(self, packet):
-                return proposal(0,-15)
-        with TemporaryDirectory() as temp:
-            receipts=[]
-            def collect(ghost, body, command):
-                record=accept(ghost,body,command)
-                receipts.append(record)
-                return record
-            with patch("run_akari_independent.accept",collect):
-                self.assertEqual(await run(Path(temp),os.environ["AKARI_TEST_GODOT"],True,2,Trial),2)
-            blocked=receipts[-1]["evidence"]
-            self.assertEqual(blocked["intervention"],"safety_interlock")
-            self.assertLessEqual(sum(r["evidence"]["body"]["travel_m"] for r in receipts),.18)
-            self.assertEqual(blocked["credit"],"intervened")
+            collected=[]
+            rng=random.Random(1027)
+            def collect(g,b,c):
+                result=accept(g,b,c)
+                collected.append(result.get('proprioception'))
+                return result
+            original=BodyLearning.__init__
+            def seeded(learner,db):
+                original(learner,db,rng)
+            with patch("run_akari_independent.accept",collect), patch.object(BodyLearning,"__init__",seeded):
+                self.assertEqual(await run(folder,os.environ["AKARI_TEST_GODOT"],True,12,Trial),12)
+                before=len(collected)
+                self.assertEqual(await run(folder,os.environ["AKARI_TEST_GODOT"],True,4,Trial,motor_mode='frozen'),4)
+            directed=[r for r in collected[:before] if r and r["effect_goal_m"] is not None]
+            self.assertTrue(directed,collected)
+            errors_goal=[math.dist(x["effect_goal_m"],x["hand_shift_m"]) for x in directed]
+            zero_goal=[math.hypot(*x["effect_goal_m"]) for x in directed]
+            self.assertLess(sum(errors_goal),sum(zero_goal)*.6)
+            print("MEASURED_SELF_SELECTED_EFFECT",len(directed),sum(errors_goal)/len(directed),sum(zero_goal)/len(directed),flush=True)
+            held=collected[before:]
+            self.assertEqual(len(held),4)
+            for r in held:
+                self.assertIsNotNone(r, collected)
+                self.assertFalse(r["saved"])
+                self.assertIsNotNone(r["prediction_before"])
+            errors=[math.dist(x["prediction_before"],x["hand_shift_m"]) for x in held]
+            blank=[math.hypot(*x["hand_shift_m"]) for x in held]
+            print("MEASURED_ARM_PREDICTION",sum(errors)/len(errors),sum(blank)/len(blank),[(x["angles_rad"],x["hand_shift_m"]) for x in held],flush=True)
+            self.assertGreater(sum(blank),.012)
+            self.assertLess(sum(errors),sum(blank)*.45)
+            self.assertEqual(len({tuple(x["angles_rad"]) for x in held}),4)
+            g=IndependentGhost(folder/"ghost.sqlite3")
+            with closing(g.memory):
+                self.assertGreaterEqual(g.proprioception.samples(),8)
 
