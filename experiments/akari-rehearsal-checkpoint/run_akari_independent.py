@@ -77,6 +77,10 @@ def observation(raw, step):
     for clean_view,original in zip(seen['visible'],(o for o in raw['visible'] if o.get('visibility')=='visible')):
         sight=surface_observation(original.get('surface_observation'))
         if sight is not None:clean_view['surface_observation']=sight
+        offset=original.get('visual_offset_rad')
+        if (clean_view.get('kind')=='surface' and type(offset) in (int,float)
+                and math.isfinite(offset) and 0<=offset<=math.pi):
+            clean_view['visual_offset_rad']=offset
     daily=raw.get('room_mobility')
     if isinstance(daily,dict) and type(daily.get('heading')) in (int,float) and math.isfinite(daily['heading']):
         seen['room_heading']=round(math.degrees(daily['heading']))
@@ -370,7 +374,7 @@ async def decide(ghost, brain, seen, previous, uid, *, body_request=None):
     context = {'kind': 'autonomous_observation', 'path': observed_route(seen),
                'autonomous_observation': {
                    'place': seen['place'],
-                   'visible': [{k:o[k] for k in ('id','kind','distance','visible_form','meaning_unknown','route_observed','detail','bearing_rad','relative_m','public_call','brightness','observed_approach_m_s','observed_lateral_speed_m_s','optics','surface_observation') if k in o}
+                   'visible': [{k:o[k] for k in ('id','kind','distance','visible_form','meaning_unknown','route_observed','detail','bearing_rad','relative_m','public_call','brightness','observed_approach_m_s','observed_lateral_speed_m_s','optics','surface_observation','visual_offset_rad') if k in o}
                                for o in seen['visible']][:12],
                    'people_observation':ghost.scene_tracks.update(seen),
                    'heart': {k:round(getattr(ghost.runtime,k), 3)

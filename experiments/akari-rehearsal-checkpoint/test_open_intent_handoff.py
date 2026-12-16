@@ -189,7 +189,9 @@ class HandoffTest(unittest.IsolatedAsyncioTestCase):
             calls=[]
             outcome=None
             seen_history=None
+            views=[]
             def form_purpose(self,packet):
+                type(self).views.append({x["id"]:x.get("visual_offset_rad") for x in packet["visible"]})
                 previous=packet.get("previous_body")
                 if len(self.calls)<=1 and previous is None:
                     target=next(x["id"] for x in packet["visible"] if x["id"]=="surface-3")
@@ -217,6 +219,10 @@ class HandoffTest(unittest.IsolatedAsyncioTestCase):
                 ghost.memory.close()
         effect=Aim.outcome
         print("OCULAR_RETURN",effect,flush=True)
+        before,after=(view["surface-3"] for view in Aim.views[:2])
+        print("OCULAR_VIEW_CHANGE",before,after,flush=True)
+        self.assertGreater(before-after,.15,
+                           "next Brain observation should put the same surface closer to the actual gaze")
         self.assertEqual(effect["target"],"surface-3")
         self.assertGreater(effect["eyes"]["leftEye"]["deflection_rad"],.01)
         self.assertIn(effect["state"],("achieved","not_achieved"))

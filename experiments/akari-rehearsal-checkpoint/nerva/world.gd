@@ -391,6 +391,7 @@ var timer:=0.
 var objects:Dictionary={}
 var received:Dictionary={}
 var rest_world:=Quaternion.IDENTITY
+var completed_eye_pose:Dictionary={}
 var peak_yaw:=0.
 var peak_pitch:=0.
 var first_yaw:=0.
@@ -1327,12 +1328,41 @@ func restored_room_head_forward()->Vector3:
 	var rotated:=rig.get_bone_global_pose(indices["head"]).basis.get_rotation_quaternion()
 	return (rig.global_basis*((rotated*rest_world.inverse())*Vector3.BACK)).normalized()
 
+# The live visual sensor reads the pose applied to the real eye bones.
+# It never takes the intended target, the requested rotation or cached sight.
+func restored_room_eye_view()->Dictionary:
+	var origin:=rig.to_global(p("head"))
+	var ray:=restored_room_head_forward()
+	if not indices.has("leftEye") or not indices.has("rightEye"):
+		return {"origin":origin,"ray":ray}
+	var base:Vector3=(rig.global_basis.inverse()*ray).normalized()
+	var sum_origin:=Vector3.ZERO
+	var sum_ray:=Vector3.ZERO
+	for key in ["leftEye","rightEye"]:
+		var idx:int=indices[key]
+		var parent_rotation:=rig.get_bone_global_pose(rig.get_bone_parent(idx)).basis.get_rotation_quaternion()
+		var rest:Quaternion=parent_rotation*neutral[key]
+		var actual:=rig.get_bone_global_pose(idx).basis.get_rotation_quaternion()
+		sum_origin+=rig.to_global(p(key))
+		sum_ray+=rig.global_basis*((actual*rest.inverse())*base)
+	if sum_ray.length_squared()>.01:
+		return {"origin":sum_origin*.5,"ray":sum_ray.normalized()}
+	return {"origin":origin,"ray":ray}
+
+func refresh_restored_room_sight()->void:
+	for key in restored_seen:objects.erase(key)
+	var pose:=restored_room_eye_view()
+	restored_seen=restored_room.see(pose.origin,pose.ray)
+	for key in restored_seen:
+		var visible_point:Vector3=restored_seen[key].position
+		objects[key]=visible_point
+		restored_seen[key]["visual_offset_rad"]=snappedf(
+			Vector3(pose.ray).angle_to(visible_point-Vector3(pose.origin)),.001)
+
 # A measured ray goal, not a gaze clip or a choice of what to investigate.
 func apply_ocular_target(point:Vector3, weight:float)->Dictionary:
 	var base:Vector3=(rig.global_basis.inverse()*restored_room_head_forward()).normalized()
 	var report:Dictionary={}
-	var mean_origin:=Vector3.ZERO
-	var mean_ray:=Vector3.ZERO
 	for key in ["leftEye","rightEye"]:
 		var idx:int=indices[key]
 		var parent:int=rig.get_bone_parent(idx)
@@ -1348,10 +1378,6 @@ func apply_ocular_target(point:Vector3, weight:float)->Dictionary:
 		var actual:=rig.get_bone_global_pose(idx).basis.get_rotation_quaternion()
 		var obtained:Vector3=(actual*rest.inverse())*base
 		report[key]={"error_rad":obtained.angle_to(aim),"deflection_rad":obtained.angle_to(base)}
-		mean_origin+=origin
-		mean_ray+=rig.global_basis*obtained
-	report["origin"]=mean_origin*.5
-	report["ray"]=mean_ray.normalized()
 	return report
 
 func object_is_visible(key:String,mid_motion:=false)->bool:
@@ -1619,6 +1645,10 @@ func _process(raw_dt:float) -> void:
 		var fallback_key:="offline" if link_down or not motor_on or not body_on else "hold:"+str(received.get("id",""))
 		if withdrawal and withdrawal.moving:fallback_key="withdraw:"+str(received.get("id",""))
 		apply_pose_transition(dt,fallback_key)
+		if link_down or not motor_on or not body_on or new_cart_notice():
+			completed_eye_pose.clear()
+		for key in completed_eye_pose:
+			rig.set_bone_pose_rotation(indices[key],completed_eye_pose[key])
 		apply_constraints()
 	if link_down:
 		if approach and approach.moving:approach.update(dt,false,false)
@@ -1660,10 +1690,7 @@ func _process(raw_dt:float) -> void:
 		# arrival time nor the action to take comes from the learner.
 		if drill_box_scene and not new_cart_notice() and timer<1.26:return
 		if not encounter_mode.is_empty():encounter_sample=encounter_now(0.)
-		if restored_room:
-			for key in restored_seen:objects.erase(key)
-			restored_seen=restored_room.see(rig.to_global(p("head")),restored_room_head_forward())
-			for key in restored_seen:objects[key]=restored_seen[key].position
+		if restored_room:refresh_restored_room_sight()
 		var percepts:Array=[]
 		for k in objects:
 			if k in [CART,ROOM_PROP]:continue
@@ -1696,6 +1723,7 @@ func _process(raw_dt:float) -> void:
 					if not faces.is_empty():percepts[-1]["surface_observation"]=faces
 				var optics:=optical_features(str(k))
 				if restored_room and restored_seen.has(k):
+					percepts[-1]["visual_offset_rad"]=restored_seen[k].visual_offset_rad
 					percepts[-1]["distance"]=p0.distance_to(rig.to_global(p("head")))
 					percepts[-1]["bearing_rad"]=atan2(p0.x-avatar.position.x,p0.z-avatar.position.z)
 					percepts[-1]["meaning_unknown"]=true
@@ -1831,6 +1859,8 @@ func _process(raw_dt:float) -> void:
 			if view_only and last_body_result!="":info.text+="\n前のテイク → "+last_body_result
 			if view_only and not drill_scenes.is_empty():
 				info.text=drill_line()+"\n\n"+info.text+"\n今の身体設定 "+str(training_plan.get("course_candidate",training_plan.get("recipe","対象外")))
+			# Hold the measured eye pose only until fresh intent is received.
+			completed_eye_pose.clear()
 			phase=2
 			course_debug=-1
 			motor.begin()
@@ -2428,11 +2458,13 @@ func _process(raw_dt:float) -> void:
 			if str(received.get("gaze_mode",""))=="ocular":
 				status="not_aligned"
 				if not ocular_sample.is_empty():
-					current_room_view=restored_room.see(ocular_sample.origin,ocular_sample.ray).get(target,{})
+					var pose:=restored_room_eye_view()
+					if motor_on and body_on and not new_cart_notice():
+						for key in ["leftEye","rightEye"]:
+							completed_eye_pose[key]=rig.get_bone_pose_rotation(indices[key])
+					current_room_view=restored_room.see(pose.origin,pose.ray).get(target,{})
 					if current_room_view.is_empty():status="occluded"
 					elif float(ocular_sample.leftEye.error_rad)<.09 and float(ocular_sample.rightEye.error_rad)<.09:status="observed"
-					ocular_sample.erase("origin")
-					ocular_sample.erase("ray")
 			if str(received.intent)=="acknowledge" and status=="observed":
 				status="acknowledged" if peak_pitch>.08 else "not_aligned"
 			var fact_receipts:Array=[]
@@ -2567,6 +2599,7 @@ func _process(raw_dt:float) -> void:
 				viewpoint={"before_ids":last_visible_view.duplicate(),"sight_sampled":false}
 				if kept:
 					var visible_after:Array=[]
+					if restored_room:refresh_restored_room_sight()
 					for key in objects:
 						if key not in [CART,ROOM_PROP] and object_is_visible(str(key)):
 							visible_after.append(str(key))
