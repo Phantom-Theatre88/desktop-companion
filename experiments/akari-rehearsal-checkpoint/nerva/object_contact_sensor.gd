@@ -15,6 +15,8 @@ var start_object:=Vector3.ZERO
 var start_pair:=Vector3.ZERO
 var last_held_height:Variant=null
 var loss_frames:=0
+var held_offset:=Vector3.ZERO
+var terminal_retention:Dictionary={}
 
 func watch(action_id:String,object_id:String,side:String,thumb:PhysicsBody3D,index:PhysicsBody3D)->bool:
 	clear_watch()
@@ -101,6 +103,8 @@ func _reset_retention()->void:
 	tracking=0
 	last_held_height=null
 	loss_frames=0
+	held_offset=Vector3.ZERO
+	terminal_retention.clear()
 
 ## Shared upward motion under gravity, without third-party support.
 ## Does not apply any holding force or add a weld or joint.
@@ -116,13 +120,36 @@ func _measure_retention(state:PhysicsDirectBodyState3D,paired:bool,finger_contac
 	if not p.is_finite() or not pair.is_finite():
 		_reset_retention()
 		return measured
+	if not terminal_retention.is_empty():
+		return terminal_retention.duplicate(true)
+	if last_held_height!=null and other_contacts>0:
+		# Third-party contact ends a fingers-only observation. Its presence
+		# does not measure vertical support or identify what caused the contact.
+		if paired:
+			terminal_retention={"state":"external_contact_while_held","other_contacts":other_contacts}
+			return terminal_retention.duplicate(true)
+		# When contact and support arrive in the same tick we cannot order them.
+		if float(last_held_height)-p.y < MIN_LIFT:
+			_reset_retention()
+			return measured
+	if last_held_height!=null and paired and other_contacts==0:
+		var offset_error:=((p-pair)-held_offset).length()
+		if offset_error>MAX_DRIFT or loss_frames>=CONFIRM_FRAMES:
+			_reset_retention()
+			return {"state":"relative_slip","drift_m":snappedf(offset_error,.0001),"other_contacts":0}
+		last_held_height=p.y
+		loss_frames=0
+		return {"state":"lifted_with_fingers_only","lift_m":snappedf(p.y-start_object.y,.0001),
+			"pair_lift_m":snappedf(pair.y-start_pair.y,.0001),
+			"drift_m":snappedf(offset_error,.0001),"other_contacts":0}
 	if not paired or other_contacts>0:
 		tracking=0
 		if last_held_height!=null and not finger_contact:
 			loss_frames+=1
 			if loss_frames>=CONFIRM_FRAMES and float(last_held_height)-p.y>=MIN_LIFT:
-				return {"state":"separated_and_fell","fall_m":snappedf(float(last_held_height)-p.y,.0001),
+				terminal_retention={"state":"separated_and_fell","fall_m":snappedf(float(last_held_height)-p.y,.0001),
 					"other_contacts":other_contacts}
+				return terminal_retention.duplicate(true)
 		else:
 			loss_frames=0
 		return measured
@@ -140,6 +167,7 @@ func _measure_retention(state:PhysicsDirectBodyState3D,paired:bool,finger_contac
 	tracking+=1
 	if tracking>=TRACK_FRAMES and travel.y>=MIN_LIFT and hand_travel.y>=MIN_LIFT:
 		last_held_height=p.y
+		held_offset=p-pair
 		return {"state":"lifted_with_fingers_only","lift_m":snappedf(travel.y,.0001),
 			"pair_lift_m":snappedf(hand_travel.y,.0001),"drift_m":snappedf(drift,.0001),"other_contacts":other_contacts}
 	return measured

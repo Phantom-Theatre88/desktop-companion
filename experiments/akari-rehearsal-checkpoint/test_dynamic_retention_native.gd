@@ -63,6 +63,18 @@ func run()->void:
 	if lift.is_empty() or lift.retention.other_contacts!=0 or float(lift.retention.lift_m)<.02:
 		quit(4)
 		return
+	# Lower slightly without putting the object down. A new upward movement
+	# is not required to keep the already observed airborne retention.
+	for i in range(15):
+		thumb.position.y-=.0008
+		index.position.y-=.0008
+		await physics_frame
+	await steps(20)
+	var stationary:=load.receipt("lift-fixture","box")
+	print("HELD_AFTER_LOWERING ",stationary)
+	if stationary.get("retention",{}).get("state")!="lifted_with_fingers_only":
+		quit(6)
+		return
 	thumb.position.x=-.10
 	index.position.x=.10
 	var released:Dictionary={}
@@ -73,6 +85,17 @@ func run()->void:
 	print("LOAD_RELEASED ",released)
 	if released.is_empty() or float(released.retention.fall_m)<.012:
 		quit(5)
+		return
+	await steps(10)
+	if load.receipt("lift-fixture","box").get("retention",{}).get("state")!="separated_and_fell":
+		quit(7)
+		return
+	if not load.watch("new-act","box","left",thumb,index) or not load.receipt("lift-fixture","box").is_empty():
+		quit(8)
+		return
+	await steps(8)
+	if load.receipt("new-act","box").get("retention",{}).get("state")!="unverified":
+		quit(9)
 		return
 	print("DYNAMIC_RETENTION_OK")
 	quit()
