@@ -42,6 +42,7 @@ class OwnIntent:
 
 
 _REASONS={
+    "brain_review_unavailable": "No valid Brain priority was available. No intended motion was sent.",
     "request_condition_unverified": "The requested condition cannot be verified. No action was attempted.",
     "effect_unspecified": "No concrete intended physical or sensory change was specified. No action was attempted.",
     "speaker_not_located": "The person who spoke is not identified in the current observation. No movement was attempted.",

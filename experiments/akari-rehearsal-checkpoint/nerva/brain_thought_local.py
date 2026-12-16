@@ -18,6 +18,10 @@ def local_model():
     manifest=json.loads((root/"manifests/registry.ollama.ai/library/gemma2/2b").read_text())
     layer=next(x for x in manifest["layers"] if x["mediaType"]=="application/vnd.ollama.image.model")
     return root/"blobs"/layer["digest"].replace(":","-")
+class InvalidBrainReview(ValueError):
+    """A model result that cannot establish a trustworthy priority."""
+
+
 class BrainEngine:
     def __init__(self, log, *, context_tokens=2048):
         self.context_tokens=context_tokens
@@ -121,11 +125,18 @@ class BrainEngine:
         start=time.monotonic()
         res=self.request("/completion",{"prompt":prompt,"grammar":GRAMMAR,"n_predict":85,
                                        "temperature":.18,"seed":3749,"cache_prompt":True},timeout=42)
-        raw=json.loads(res["content"])
-        if set(raw)!={"priority","summary"} or raw["priority"] not in PRIORITIES or not isinstance(raw["summary"],str):
-            raise ValueError("unexpected Brain result")
-        summary=" ".join(raw["summary"].split())
-        if not summary or len(summary)>210:raise ValueError("invalid Brain decision summary")
+        try:
+            raw=json.loads(res["content"])
+        except (KeyError, TypeError, ValueError) as error:
+            raise InvalidBrainReview("unreadable Brain result") from error
+        if (not isinstance(raw,dict) or set(raw)!={"priority","summary"}
+                or not isinstance(raw["priority"],str) or raw["priority"] not in PRIORITIES):
+            raise InvalidBrainReview("no verified Brain priority")
+        # A public diagnostic summary is not the priority. Do not shut down
+        # a live AKARI because Gemma wrote no summary or one that is too long.
+        summary=" ".join(raw["summary"].split()) if isinstance(raw["summary"],str) else ""
+        if not summary or len(summary)>210:
+            summary="Review summary unavailable."
         raw_choice=raw["priority"]
         constraint="human_safety" if facts["path_has_person"] else ("clarify" if facts["direct_request"] and facts["source_verified"] is not True else None)
         if not constraint and raw_choice=="honor_request" and not (facts["direct_request"] and facts["source_verified"] is True):

@@ -4,6 +4,7 @@ import tempfile
 import unittest
 
 from run_akari_independent import IndependentGhost, accept, decide, observation
+from brain_thought_local import BrainEngine, InvalidBrainReview
 from nerva.ollama_local import schema_for
 from nerva.open_intent import GRAMMAR, OwnIntent, bind
 
@@ -56,6 +57,45 @@ class HandoffTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(next_receipt["viewpoint"]["status"],"no_confirmed_position_change")
             self.assertEqual(next_receipt["intent_handoff"]["character_frame"],"viewpoint_unavailable")
             ghost.memory.close()
+
+    async def test_invalid_priority_holds_only_one_frame_and_recovers(self):
+        class Model(Brain):
+            def __init__(self):
+                super().__init__("change my viewpoint")
+                self.reviews=0
+            def review(self,*args):
+                self.reviews+=1
+                if self.reviews==1:
+                    raise InvalidBrainReview("malformed priority")
+                return super().review(*args)
+        with tempfile.TemporaryDirectory() as d:
+            ghost=IndependentGhost(Path(d)/"ghost.sqlite3")
+            self.addCleanup(ghost.memory.close)
+            brain=Model()
+            cmd=await decide(ghost,brain,self.room(0),None,"one")
+            self.assertFalse(brain.calls)
+            self.assertEqual(cmd["intent_handoff"]["state"],"brain_review_unavailable")
+            prior=accept(ghost,{"id":"one","step":0,"object":"","constraints_ok":True,
+                                "world_status":"idle"},cmd)
+            self.assertIsNone(prior["verb"])
+            self.assertFalse(prior["intent_handoff"]["issued_body_intent"])
+            retry=await decide(ghost,brain,self.room(1),prior,"two")
+            self.assertEqual(retry["intent"],"change_view")
+            self.assertEqual(len(brain.calls),1)
+
+    def test_diagnostic_summary_is_not_validated_as_priority(self):
+        with tempfile.TemporaryDirectory() as d:
+            engine=BrainEngine(Path(d)/"ignored.log")
+            engine.engine_label="fake"
+            for summary in ("", "x"*211):
+                engine.request=lambda *a,**k: {"content":json.dumps(
+                    {"summary":summary,"priority":"continue_task"})}
+                observed=engine.review({},{"path":"occupied"},{})
+                self.assertEqual(observed["priority"],"human_safety")
+                self.assertEqual(observed["summary"],"Review summary unavailable.")
+            engine.request=lambda *a,**k: {"content":'{"summary":"ok","priority":null}'}
+            with self.assertRaises(InvalidBrainReview):
+                engine.review({},{"path":"unknown"},{})
 
     async def test_voluntary_pause_not_overridden_by_curiosity(self):
         with tempfile.TemporaryDirectory() as d:

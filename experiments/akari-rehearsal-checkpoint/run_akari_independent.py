@@ -15,7 +15,7 @@ import sys
 ROOT = Path(__file__).resolve().parent
 sys.path[:0] = [str(ROOT / 'nerva'), str(ROOT / 'Ghost-Memory-Lab')]
 
-from brain_thought_local import BrainEngine
+from brain_thought_local import BrainEngine, InvalidBrainReview
 from brain_boundary import expression_style
 from nerva.conversation import Inbox
 from akari_desk import Partner, handle_input, DESK_CONTEXT_TOKENS
@@ -381,7 +381,21 @@ async def decide(ghost, brain, seen, previous, uid, *, body_request=None):
         context["autonomous_observation"]["current_scene_evidence"]=evidence
     if body_request is not None:
         context['addressed']=True
-    memo = await asyncio.to_thread(brain.review,seen,context,{})
+    try:
+        memo = await asyncio.to_thread(brain.review,seen,context,{})
+    except InvalidBrainReview:
+        # Do not infer a body goal without a valid review. Let Ghost and
+        # Character keep observing and try the next fresh observation.
+        # An observed human obstruction remains a safety priority.
+        seen['brain_context']={'priority':'human_safety' if context['path']=='occupied' else 'clarify',
+                               'summary':'No verified Brain priority this frame.'}
+        ghost.proposal=OwnIntent(None,None,hold='brain_review_unavailable')
+        try:
+            answer=ghost.dispatch(seen,max(wall_ms(),ghost._event_wall),uid)
+            ghost.last_scene=seen
+            return answer
+        finally:
+            ghost.proposal=None
     seen['brain_context'] = {'priority': memo['priority'], 'summary': memo['summary']}
     packet=context['autonomous_observation']
     packet['observed_priority']=memo['priority']
