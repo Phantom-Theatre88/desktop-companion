@@ -14,6 +14,10 @@ def decide_promotion(before,candidate,goal,*,interrupted=False):
     for key in METRICS[:-1]:
         if not finite(before.get(key)) or not finite(candidate.get(key)):
             return "unverified"
+    n0,n1=before.get("naturalness_mean"),candidate.get("naturalness_mean")
+    if n0 is not None or n1 is not None:
+        if not all(finite(x) for x in (n0,n1)) or n1<.70 or n1<n0-.025:
+            return "naturalness_not_established"
     for key in ("terminated_early","wall_contacts"):
         if candidate[key]>before[key]:return "safety_regression"
     if candidate["median_slip_m"] > before["median_slip_m"] + .015:
@@ -26,6 +30,10 @@ def decide_promotion(before,candidate,goal,*,interrupted=False):
     if (error(before)-error(candidate)>.035 and
             candidate["median_sim_time_s"]>=before["median_sim_time_s"] and
             candidate["median_slip_m"]<=before["median_slip_m"] and not candidate["terminated_early"]):
+        return "adopted"
+    if (n1 is not None and candidate["goal_met"] and before["goal_met"]
+        and finite(before.get("efficiency_mean")) and finite(candidate.get("efficiency_mean"))
+        and candidate["efficiency_mean"]-before["efficiency_mean"]>.025):
         return "adopted"
     return "no_verified_improvement"
 
@@ -44,14 +52,14 @@ class TrialMemory:
 
     def remember(self,receipt,heart,reflection):
         result=receipt["evidence"]
-        actual=result.get("after") or {}
+        actual=result.get("candidate_after") or result.get("after") or {}
         if not result.get("attempted"):return
         context=observed_context(receipt["senses_before"])
         valid=result.get("policy_trial_schema")==1 and actual and not result.get("viewer_closed")
         valid=bool(valid and all(finite(actual.get(k)) for k in METRICS[:-1]))
         facts={k:actual[k] for k in METRICS if valid and k in actual}
         note={"id":receipt["id"],"facts":facts,
-              "outcome":result["state"] if valid else "unverified_or_interrupted",
+              "outcome":("goal_met" if actual.get("goal_met") else "goal_not_met") if valid else "unverified_or_interrupted",
               "felt_before":dict(heart),"prior_brain_hypothesis":reflection,
               "purpose":receipt.get("purpose"),"goal":receipt.get("goal_velocity_x"),
               "motor_candidate_decision":result.get("policy_promotion")}

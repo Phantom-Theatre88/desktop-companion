@@ -12,7 +12,10 @@ from pathlib import Path
 import secrets
 import statistics
 
-from .trial_error import TrialMemory, decide_promotion, reconsider
+from .trial_error import TrialMemory, decide_promotion, observed_context
+from .trial_reasoning import HypothesisBook, design_trial
+from .step01_role_memory import Experience
+from .reciprocal_experience import ReciprocalExperience,state_vector,returned
 
 from run_akari_independent import BrainEngine, IndependentGhost, SemanticEvent, wall_ms
 
@@ -51,7 +54,7 @@ def brain_goal(brain, senses, heart, last_receipt, reflection=None):
 
 
 def run(folder,cycles,*,learn=True,stage="clear",load_study=False,brain_factory=BrainEngine,
-        learner_factory=None,live=False,steps=8192,support_curriculum=False):
+        learner_factory=None,live=False,steps=8192,support_curriculum=False,natural_corpus=None):
     from contextlib import closing
     folder=Path(folder);folder.mkdir(mode=0o700,parents=True,exist_ok=True)
     legacy_fixture=learner_factory is not None
@@ -59,7 +62,7 @@ def run(folder,cycles,*,learn=True,stage="clear",load_study=False,brain_factory=
         fcntl.flock(mutex,fcntl.LOCK_EX|fcntl.LOCK_NB)
         if (folder/"STOP").exists():return []
         if learner_factory is None:
-            learner_factory=lambda path,**options: PhysicalNerva(path,live=live,steps=steps,support_curriculum=support_curriculum,**options)
+            learner_factory=lambda path,**options: PhysicalNerva(path,live=live,steps=steps,support_curriculum=support_curriculum,natural_corpus=natural_corpus,**options)
         # Use the existing Ghost class and database, not a separate mind.
         ghost=IndependentGhost(folder/"ghost.sqlite3")
         with closing(ghost.memory), brain_factory(folder/"physics-brain.log") as brain:
@@ -68,6 +71,9 @@ def run(folder,cycles,*,learn=True,stage="clear",load_study=False,brain_factory=
                 db.execute("""CREATE TABLE IF NOT EXISTS nerva_physical_experience(
                     id TEXT PRIMARY KEY, data TEXT NOT NULL)""")
             memory=TrialMemory(db)
+            hypotheses=HypothesisBook(db)
+            values=Experience(db)
+            reciprocity=ReciprocalExperience(db)
             prior=db.execute("SELECT data FROM nerva_physical_experience ORDER BY rowid DESC LIMIT 1").fetchone()
             previous=json.loads(prior[0]) if prior else None
             if not legacy_fixture:
@@ -86,17 +92,42 @@ def run(folder,cycles,*,learn=True,stage="clear",load_study=False,brain_factory=
                 uid=secrets.token_hex(12)
                 purpose=velocity=reflection=None
                 recalled=memory.recall(identity,sensors)
+                evidence_context=identity+':'+observed_context(sensors)
                 if recalled:heart["learned_watchfulness"]=recalled["learned_watchfulness"]
+                threeway=bool(natural_corpus)
+                from_body=None
+                ghost_forecast=None
+                if threeway:
+                    prior_role=reciprocity.predict("nerva",identity,state_vector(sensors,heart))
+                    from_body=prior_role["prediction"]
+                    ghost_forecast=reciprocity.predict("ghost",identity,state_vector(sensors,heart,body=from_body))["prediction"]
+                    heart["attention_from_experience"]=values.ghost_focus(evidence_context)
+                    if ghost_forecast and ghost_forecast["natural"] is not None:
+                        # Priority of attention, not a conclusion about the world or choice of motor.
+                        uncertain=1.-abs(2*ghost_forecast["natural"]-1.)
+                        heart["attention_from_experience"]["uncertain_naturalness"]=round(uncertain,3)
+                        # This is attention allocated to the current trial, not a global
+                        # mood assertion derived from an unobserved cause.
+                        heart["attention"]=round(.72*heart["attention"]+.28*uncertain,3)
+                    sensors["past_observed_tradeoffs"]=values.brain_evidence(evidence_context)
+                    sensors["reciprocal_body_expectation"]=from_body
+                    sensors["reciprocal_own_experience"]=ghost_forecast
+                    sensors["reciprocal_brain_expectation"]=reciprocity.predict(
+                        "brain",identity,state_vector(sensors,heart,body=from_body,ghost=ghost_forecast))["prediction"]
+                role_views=None
                 if ghost.runtime.action in ("sleep","drowsy") or ghost.runtime.sleepiness>.75:
                     evidence={"state":"held_for_rest","attempted":False}
                 else:
                     try:
-                        needs_reconsideration=bool(recalled and recalled["latest_failure"] and
-                                                    recalled["latest"]["outcome"]=="goal_not_met")
+                        needs_reconsideration=bool(recalled and (threeway or
+                            (recalled["latest_failure"] and recalled["latest"]["outcome"]=="goal_not_met")))
                         if needs_reconsideration:
-                            reflection=reconsider(brain,sensors,recalled)
-                        own_previous=recalled["latest"] if recalled else (previous if legacy_fixture else None)
-                        purpose,velocity=brain_goal(brain,sensors,heart,own_previous,reflection)
+                            reflection=design_trial(brain,evidence_context,sensors,recalled,hypotheses)
+                            purpose=recalled["latest"]["purpose"]
+                            velocity=reflection["velocity_x"]
+                        else:
+                            own_previous=recalled["latest"] if recalled else (previous if legacy_fixture else None)
+                            purpose,velocity=brain_goal(brain,sensors,heart,own_previous)
                     except (ValueError,KeyError,TypeError):
                         evidence={"state":"reconsideration_unverified" if needs_reconsideration and reflection is None
                                   else "goal_unverified","attempted":False}
@@ -105,6 +136,14 @@ def run(folder,cycles,*,learn=True,stage="clear",load_study=False,brain_factory=
                             evidence={"state":"no_measurable_goal","attempted":False}
                         elif (folder/"STOP").exists():break
                         else:
+                            if threeway:
+                                role_views={
+                                    "brain":state_vector(sensors,heart,goal=velocity,body=from_body,ghost=ghost_forecast),
+                                    "ghost":state_vector(sensors,heart,goal=velocity,body=from_body),
+                                    "nerva":state_vector(sensors,heart,goal=velocity,body=from_body,ghost=ghost_forecast)}
+                                body.set_learning_context(need_to_observe=heart.get("attention",0.),
+                                    experience_expectation=(ghost_forecast or {}).get("natural"),
+                                    intended=velocity)
                             evidence=body.attempt(velocity,learn=learn)
                 receipt={"id":uid,"body":identity,"purpose":purpose,
                          "goal_velocity_x":velocity,"stage":stage,"senses_before":sensors,"evidence":evidence,
@@ -118,12 +157,25 @@ def run(folder,cycles,*,learn=True,stage="clear",load_study=False,brain_factory=
                         ghost.record(event,ghost.heart.snapshot(),situation="nerva_physical_rehearsal",
                                      outcome="positive" if evidence["state"]=="goal_met" else "adverse",
                                      facts=evidence["state"])
+                    receipt["brain_trial_result"]=hypotheses.settle(uid,evidence_context,reflection,evidence)
+                    real_outcome=returned(evidence) if role_views else None
+                    if real_outcome is not None:
+                        receipt["three_role_learning"]=reciprocity.fit(uid,identity,role_views,real_outcome)
                     with db:
                         db.execute("INSERT INTO nerva_physical_experience VALUES (?,?)",
                                    (uid,json.dumps(receipt,ensure_ascii=False,allow_nan=False)))
                         db.execute("""DELETE FROM nerva_physical_experience WHERE rowid IN
                             (SELECT rowid FROM nerva_physical_experience ORDER BY rowid DESC LIMIT -1 OFFSET 64)""")
                     memory.remember(receipt,heart,reflection)
+                    learned=evidence.get("candidate_after") or evidence.get("after") or {}
+                    if natural_corpus and not evidence.get("viewer_closed") and learned.get("naturalness_mean") is not None:
+                        task=1. if learned.get("goal_met") else 0.
+                        for role,choice in (("brain",purpose or "unspecified"),
+                                            ("ghost",reflection["metric"] if reflection else "first_observation"),
+                                            ("nerva",evidence["candidate_weight_sha256"])):
+                            values.learn(role=role,id=uid,context=evidence_context,choice=choice,
+                                task=task,natural=learned["naturalness_mean"],
+                                efficient=learned["efficiency_mean"],source="observed")
                     previous=receipt
                     ghost.checkpoint(at_ms=now)
                 records.append(receipt)
@@ -133,7 +185,7 @@ def run(folder,cycles,*,learn=True,stage="clear",load_study=False,brain_factory=
 
 
 class PhysicalNerva:
-    def __init__(self,path,*,stage="clear",load_study=False,live=False,steps=8192,support_curriculum=False):
+    def __init__(self,path,*,stage="clear",load_study=False,live=False,steps=8192,support_curriculum=False,natural_corpus=None):
         from .physics_environment import make_asset
         self.path=path
         self.stage=stage
@@ -141,8 +193,19 @@ class PhysicalNerva:
         self.live=live
         self.steps=steps
         self.support_curriculum=support_curriculum
+        self.natural_model=None
+        self.learning_context=(0.,0.,0.)
+        if natural_corpus:
+            from .natural_experience import fit_local_corpus,BODY_FEATURE_VERSION
+            self.natural_model,self.natural_report=fit_local_corpus(
+                natural_corpus,version=BODY_FEATURE_VERSION,features=43)
         path.mkdir(mode=0o700,parents=True,exist_ok=True)
         make_asset(path)
+
+    def set_learning_context(self,*,need_to_observe,experience_expectation,intended):
+        self.learning_context=(float(need_to_observe),
+                               float(experience_expectation or 0.),
+                               float(experience_expectation is not None))
 
     def observe(self):
         from .physics_environment import Body
@@ -168,17 +231,26 @@ class PhysicalNerva:
 
         torch.set_num_threads(1)
         active=self.path/"ACTIVE"
-        base=self.path
+        if self.natural_model is not None:
+            # Different numerical observation schema; never silently import
+            # a controller trained without design feedback fields.
+            self.policy_dir=self.path/"step01-mutual-v1"
+            self.policy_dir.mkdir(mode=0o700,exist_ok=True)
+            active=self.policy_dir/"ACTIVE"
+        else:
+            self.policy_dir=self.path
+        base=self.policy_dir
         if active.is_file():
             version=active.read_text().strip()
             if not (len(version)==71 and version.startswith("policy-") and all(c in "0123456789abcdef" for c in version[7:])):
                 raise ValueError("invalid local policy manifest")
-            base=self.path/version
+            base=self.policy_dir/version
         path=base/"nerva-policy.zip"
         obs_path=base/"nerva-observation.pkl"
         seed=secrets.randbelow(2**31) if self.live else 55
         raw=make_vec_env(lambda:Body(self.path,goal,training=True,load_study=self.load_study,
-                                    stage=self.stage, motor_curriculum=self.live),n_envs=4,seed=seed)
+                                    stage=self.stage, motor_curriculum=self.live,natural_model=self.natural_model,
+                                    learning_context=self.learning_context if self.natural_model else None),n_envs=4,seed=seed)
         try:
             if path.exists() and obs_path.exists():
                 vec=VecNormalize.load(obs_path,raw)
@@ -190,13 +262,34 @@ class PhysicalNerva:
             diagnostic_seed=secrets.randbelow(2**31)
             seeds=tuple(diagnostic_seed+i for i in range(8)) if self.live else (124,827,851)
             before=self.measure(agent,vec,goal,seeds=seeds)
-            from_steps=agent.num_timesteps
+            training_pointer=self.policy_dir/"LEARNING"
+            def learning_version():
+                name=training_pointer.read_text().strip() if training_pointer.is_file() else ""
+                if name and not (len(name)==71 and name.startswith("policy-") and all(c in "0123456789abcdef" for c in name[7:])):
+                    raise ValueError("invalid experimental policy manifest")
+                return self.policy_dir/name if name else None
+            def save_version(version_hash):
+                target=self.policy_dir/("policy-"+version_hash)
+                target.mkdir(mode=0o700,exist_ok=True)
+                agent.save(target/"nerva-policy.zip")
+                vec.save(target/"nerva-observation.pkl")
+                return target.name
+            def point(name,value):
+                tmp=self.policy_dir/(name+".tmp")
+                tmp.write_text(value)
+                tmp.replace(self.policy_dir/name)
             def digest():
                 h=hashlib.sha256()
                 for parameter in agent.policy.parameters():
                     h.update(parameter.detach().cpu().contiguous().numpy().tobytes())
                 return h.hexdigest()
+            active_before=digest()
+            source=learning_version() if learn else None
+            if source is not None:
+                vec=VecNormalize.load(source/"nerva-observation.pkl",raw)
+                agent=PPO.load(source/"nerva-policy.zip",env=vec,device="cpu")
             old_weights=digest()
+            from_steps=agent.num_timesteps
             viewer_closed=False
             if learn:
                 if self.live:
@@ -212,23 +305,21 @@ class PhysicalNerva:
             decision=(decide_promotion(before,candidate,goal,interrupted=viewer_closed) if
                       new_weights!=old_weights else ("unchanged" if learn else "evaluation_only"))
             active=before
+            saved_learning=(save_version(new_weights) if learn and new_weights!=old_weights else None)
+            if saved_learning is not None:
+                point("LEARNING",saved_learning)
             if decision=="adopted":
-                # Keep checkpoint and its normalization together. Do not overwrite a working
-                # version with a candidate that did not improve the same held-out conditions.
-                version=self.path/("policy-"+new_weights)
-                version.mkdir(mode=0o700,exist_ok=True)
-                agent.save(version/"nerva-policy.zip")
-                vec.save(version/"nerva-observation.pkl")
-                marker=self.path/"ACTIVE.tmp"
-                marker.write_text(version.name)
-                marker.replace(self.path/"ACTIVE")
+                if saved_learning is None:raise RuntimeError("unverified policy release")
+                point("ACTIVE",saved_learning)
                 active=candidate
             return {"attempted":True,"state":("interrupted" if viewer_closed else
                     ("goal_met" if active["goal_met"] else "goal_not_met")),
                     "policy_trial_schema":1,"policy_promotion":decision,
                     "goal_velocity_x":goal,"transitions_from":from_steps,"transitions_to":agent.num_timesteps,
                     "weight_sha256_before":old_weights,"candidate_weight_sha256":new_weights,
-                    "active_weight_sha256":new_weights if decision=="adopted" else old_weights,
+                    "active_weight_sha256":new_weights if decision=="adopted" else active_before,
+                    "carry_forward_weight_sha256":new_weights if saved_learning else old_weights,
+                    "learning_resumed":source is not None,
                     "weights_updated":old_weights!=new_weights,
                     "support_curriculum":self.support_curriculum,"evaluation_support":0.0,
                     "held_out_seeds":list(seeds),"training_seed":seed,"viewer_closed":viewer_closed,
@@ -240,8 +331,10 @@ class PhysicalNerva:
     def measure(self,agent,vec,goal,*,seeds=(124,827,851)):
         from .physics_environment import Body
         rows=[]
+        naturalness=[]
+        efficiency=[]
         for seed in seeds:
-            e=Body(self.path,goal,stage=self.stage,motor_curriculum=self.live); obs,_=e.reset(seed=seed)
+            e=Body(self.path,goal,stage=self.stage,motor_curriculum=self.live,natural_model=self.natural_model,learning_context=self.learning_context if self.natural_model else None); obs,_=e.reset(seed=seed)
             start=float(e.d.qpos[0])
             velocities=[]; slip=0.; done=False; hit=False; depth=3.
             load={"left":0.,"right":0.}
@@ -249,6 +342,9 @@ class PhysicalNerva:
                 action,_=agent.predict(vec.normalize_obs(obs.copy()),deterministic=True)
                 obs,_,done,trunc,info=e.step(action)
                 velocities.append(float(info["vx"]))
+                if info["natural_probability"] is not None:
+                    naturalness.append(info["natural_probability"])
+                    efficiency.append(1./(1.+info["actuator_work_j"]/(100.*e.unwrapped.dt)))
                 slip+=float(info["slip"])*e.unwrapped.dt
                 frame=info["floor_reaction_up_n"]
                 for side in load:
@@ -261,7 +357,9 @@ class PhysicalNerva:
                          statistics.mean(abs(v) for v in velocities),
                          statistics.mean(abs(v) for v in velocities[-30:]),load))
             e.close()
-        return {"median_forward_m":round(statistics.median(r[1] for r in rows),3),
+        return {"naturalness_mean":round(statistics.mean(naturalness),3) if naturalness else None,
+                "efficiency_mean":round(statistics.mean(efficiency),3) if efficiency else None,
+                "median_forward_m":round(statistics.median(r[1] for r in rows),3),
                 "median_slip_m":round(statistics.median(r[2] for r in rows),3),
                 "median_velocity_m_s":round(statistics.median(r[3] for r in rows),3),
                 "median_sim_time_s":round(statistics.median(r[4] for r in rows),3),

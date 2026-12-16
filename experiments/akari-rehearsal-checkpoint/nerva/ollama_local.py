@@ -26,6 +26,12 @@ SCHEMAS={
 
 
 def schema_for(grammar):
+    if grammar and 'akari-active-trial-contract' in grammar:
+        test=_object(why=TEXT,velocity_x={"type":"number","minimum":0,"maximum":.85},
+                    metric={"enum":["terminated_early_fraction","median_slip_m","median_sim_time_s","median_velocity_m_s"]},
+                    predictions={"type":"array","minItems":2,"maxItems":2,"items":{"type":"number"}})
+        return _object(hypotheses={"type":"array","minItems":2,"maxItems":2,"items":TEXT},
+                       tests={"type":"array","minItems":2,"maxItems":2,"items":test})
     if grammar and 'physical-trial-reflection-contract' in grammar:
         return _object(hypothesis=TEXT,evidence_key=TEXT,test=TEXT)
     if grammar and 'physical-goal-contract' in grammar:

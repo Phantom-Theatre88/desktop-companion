@@ -1096,6 +1096,7 @@ def main():
     p.add_argument('--physics-stage',choices=('clear','obstacle'),default='clear')
     p.add_argument('--physics-live',action='store_true',help='show actual local PPO training, not replay')
     p.add_argument('--physics-support-curriculum',action='store_true',help='fade non-propulsive balance assistance; evaluation is unassisted')
+    p.add_argument('--step01-natural-corpus',type=Path,help='reviewed human comparisons using the same body features')
     p.add_argument('--physics-steps',type=int,default=8192,help='physics samples per chosen intent')
     p.add_argument('--physics-load-study',action='store_true',help='evaluate a separate excess-load reward experiment')
     p.add_argument('--project',help='same Ghost for text and body; prefix a directed body request with :体 ; audio off')
@@ -1111,6 +1112,8 @@ def main():
     if a.work_only and a.project: p.error('--project needs the body runtime')
     if a.cycles < 0: p.error('cycles must be nonnegative')
     folder=a.data_dir.expanduser().resolve()
+    if a.step01_natural_corpus and (not a.physics_training or not a.physics_live or a.physics_stage!="clear"):
+        p.error("Step 0.1 requires the live local physical trainer, with the supported clear-space comparison domain")
     if a.physics_training:
         if a.work_only or a.project or a.original_room or a.rehearsal or a.free_body or a.meet_kim:
             p.error('physics-training accepts the developmental body only, not a room, work, or display mode')
@@ -1124,7 +1127,7 @@ def main():
             p.error('balance curriculum requires visible training')
         from nerva.physics_training import run as physical_run
         physical_run(folder,a.cycles,learn=not a.freeze_motor,stage=a.physics_stage,
-                     load_study=a.physics_load_study,live=a.physics_live,steps=a.physics_steps,support_curriculum=a.physics_support_curriculum)
+                     load_study=a.physics_load_study,live=a.physics_live,steps=a.physics_steps,support_curriculum=a.physics_support_curriculum,natural_corpus=a.step01_natural_corpus)
         return
     asyncio.run(work_only(folder) if a.work_only else run(folder,a.godot,a.headless,a.cycles,desk_project=a.project,
         rehearsal=a.rehearsal,free_body=a.free_body,meet_kim=a.meet_kim,original_room=a.original_room,motor_mode="frozen" if a.freeze_motor else "train"))

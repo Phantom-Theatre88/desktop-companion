@@ -101,3 +101,30 @@ in speed alone cannot excuse worse falls, contacts or sliding. A rejected
 candidate may change weights without changing AKARI's active controller.
 The matched held-out starts are a promotion test, not a final proof of
 transfer to the production body or to all environments.
+
+## Step 0.1: natural, useful and efficient experience
+
+[Christiano et al.](https://arxiv.org/abs/1706.03741) learn a neural reward
+from comparisons of measured behavior segments, then use that reward to
+train a policy. The local implementation adopts that separation: naturalness
+is learned from independently reviewed pairs and enters motor training before
+an efficiency bonus is available. There is no motion or route lookup.
+Task success, naturalness and physical work are recorded separately.
+Unknown naturalness cannot be counted as approval, and synthetic comparisons
+cannot enable rewards in a real AKARI session.
+
+The local trainer can consume a data-only JSON corpus with version
+`mujoco-humanoid-local-43/v1` through `--step01-natural-corpus` in live mode.
+It requires disjoint training and held-out scenes, review provenance, equal
+window lengths and a reviewed reference at the boundary for naturalness.
+The schema is tied to the physics body: root height, torso up vector,
+linear velocity, 17 joint positions, 17 joint velocities, and 2 ground-contact
+flags. A stock mocap clip or an approving text comment is not a compatible
+measurement. Poor held-out preferences block this mode. This is not proof of
+natural movement in Godot or any other rig.
+
+The motion-policy training state persists even when it fails comparison
+with the active policy. Brain's own trials compare its hypotheses against
+physical outcomes, while Ghost consumes the attention implications of
+related experiences, without running motor decisions. These links do not by
+themselves establish active natural behavior across all three roles.

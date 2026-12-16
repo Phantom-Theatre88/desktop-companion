@@ -29,7 +29,7 @@ def excessive_load_cost(upward, body_weight_n):
 
 class Body(gym.Wrapper):
     """Sensors see pose/contact/rays; no scene map, motion clips, or gait phase."""
-    def __init__(self, folder, goal, *, training=False, blind=False, stage="clear", load_study=False, motor_curriculum=False):
+    def __init__(self, folder, goal, *, training=False, blind=False, stage="clear", load_study=False, motor_curriculum=False, natural_model=None, learning_context=None):
         super().__init__(gym.make("Humanoid-v5",xml_file=str(folder/"humanoid-observation.xml")))
         self.goal=goal
         self.training=training
@@ -37,6 +37,8 @@ class Body(gym.Wrapper):
         self.load_study=load_study
         self.motor_curriculum=motor_curriculum
         self.balance_assist=0.
+        self.natural_model=natural_model
+        self.learning_context=learning_context or ()
         self.blind=blind
         self.m=self.unwrapped.model
         self.d=self.unwrapped.data
@@ -48,7 +50,7 @@ class Body(gym.Wrapper):
         self.ray_id=np.zeros(1,dtype=np.int32)
         self.rate=np.zeros(6)
         self.weight_n=float(mujoco.mj_getTotalmass(self.m)*np.linalg.norm(self.m.opt.gravity))
-        self.observation_space=spaces.Box(-np.inf,np.inf,shape=(self.m.nq-2+self.m.nv+6,),dtype=np.float32)
+        self.observation_space=spaces.Box(-np.inf,np.inf,shape=(self.m.nq-2+self.m.nv+6+len(self.learning_context),),dtype=np.float32)
         self.action_space=spaces.Box(-1.,1.,shape=self.env.action_space.shape,dtype=np.float32)
 
     def _sensors(self):
@@ -97,7 +99,7 @@ class Body(gym.Wrapper):
     def _obs(self,sensors):
         rays,feet,_,_=sensors
         shown=[1.]*3 if self.blind else [min(3.,r)/3 for r in rays]
-        return np.concatenate((self.d.qpos[2:], self.d.qvel,[self.cmd],shown,feet)).astype(np.float32)
+        return np.concatenate((self.d.qpos[2:], self.d.qvel,[self.cmd],shown,feet,self.learning_context)).astype(np.float32)
 
     def reset(self,**kw):
         _,info=self.env.reset(**kw)
@@ -117,6 +119,13 @@ class Body(gym.Wrapper):
         self.m.geom_pos[self.wall]=[x,0.,.6] if wall else [0.,0.,-10.]
         mujoco.mj_forward(self.m,self.d)
         return self._obs(self._sensors()),info
+
+    def natural_features(self,feet):
+        # Same feature order must be used for independently reviewed physical
+        # examples. Root height, torso-up, linear velocity, hinge positions/
+        # rates, and contact. Absolute position and movement names are absent.
+        return np.concatenate(([self.d.xpos[self.torso,2]],self.d.xmat[self.torso].reshape(3,3)[:,2],
+                               self.d.qvel[:3],self.d.qpos[7:],self.d.qvel[6:],feet))
 
     def set_balance_assist(self,amount):
         if not self.training and amount!=0.:
@@ -155,6 +164,22 @@ class Body(gym.Wrapper):
         # Physical support and reward terms, not a target posture or trajectory.
         score=(1.4+2.8*track+1.55*progress+.40*upright
                -.12*float(np.square(action).mean())-.23*min(3.,slip)-.18*abs(vy))
+        # Actuator work, not reward for one fixed pose. Add an efficiency
+        # bonus only while doing useful, human-like movement.
+        effort=float(np.dot(np.abs(self.d.actuator_force),np.abs(self.d.actuator_velocity)))
+        natural=None
+        if self.natural_model is not None:
+            from .natural_experience import reward_for_experience
+            natural=self.natural_model.outcome_probability(self.natural_features(feet))
+            if natural is None:
+                raise RuntimeError("Step 0.1 refuses to train with an unavailable naturalness signal")
+            acceptable,efficient=reward_for_experience(natural_probability=natural,
+                task_progress=float(track) if not (done or strike) else 0.,
+                efficiency=float(1./(1.+effort/100.)))
+            # Keep safety terms and necessary task feedback; task attainability
+            # and efficiency cannot yield a reward for an unnatural shortcut.
+            score=(score if natural>=.70 else min(0.,score))+acceptable+.3*efficient
+        info.update(natural_probability=natural,actuator_work_j=effort*self.unwrapped.dt)
         upward=upward_floor_reaction(self.floor_reactions())
         excess=excessive_load_cost(upward,self.weight_n)
         if self.load_study:score-=.35*excess
