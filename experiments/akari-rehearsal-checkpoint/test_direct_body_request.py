@@ -40,8 +40,18 @@ class DirectBodyRequest(unittest.TestCase):
                 intent=formulate_body_request(TranslationWitness("Extend your right hand forward."),{},request)
                 self.assertEqual(bind(intent,VISIBLE,True),(None,"request_condition_unverified"))
 
+    def test_one_step_is_a_goal_without_selected_foot_route_or_pose(self):
+        model=TranslationWitness("Take just one step forward.")
+        command,status=bind(formulate_body_request(model,{},"前に一歩だけ踏み出して。"),VISIBLE,True)
+        self.assertEqual(status,"dispatched")
+        self.assertEqual(command["step_goal"],{"count":1,"direction":"forward"})
+        self.assertEqual(set(command),{"intent","object","purpose","step_goal"})
+        autonomous=formulate_body_request(model,{},"前に一歩だけ踏み出して。")
+        from dataclasses import replace
+        self.assertEqual(bind(replace(autonomous,request=None),VISIBLE,True),(None,"method_not_supported"))
+
     def test_unseen_and_unsupported_are_not_substituted(self):
         for translation, expected in (("Look at surface-19.","target_not_observed"),
-                                      ("Take one step forward.","method_not_supported")):
+                                      ("Jump over the desk.","method_not_supported")):
             intent=formulate_body_request(TranslationWitness(translation),{},"この指示を実行して。")
             self.assertEqual(bind(intent,VISIBLE,True),(None,expected))

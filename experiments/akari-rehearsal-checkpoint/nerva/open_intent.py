@@ -110,7 +110,7 @@ def formulate_body_request(engine, packet, request):
     # An unverified restriction must not disappear in translation. Reject the
     # entire act, never just execute its first clause. This guard does not
     # translate or select a body action. Existing world guards still apply.
-    simple=request.rstrip(" 。．.!！")
+    simple=request.rstrip(" 。．.!！").replace("一歩だけ","一歩").replace("1歩だけ","1歩").replace("１歩だけ","１歩")
     if re.search(r"[、，,。．.!！;；?？]|(?:なければ|なら|たら|場合|とき|時は|ときは|まで|ずに|ない|だけ|触れず|以外|その場|only|unless|without|if |don't|not )",simple,re.IGNORECASE):
         return OwnIntent(intent.purpose,intent.method,intent.valid,request,"request_condition_unverified")
     return OwnIntent(intent.purpose,intent.method,intent.valid,request)
@@ -137,6 +137,7 @@ def bind(intent, visible, body_ready):
     target=""
     body_part=None
     endpoint=None
+    step_goal=None
     if re.fullmatch(r"(?:move|explore|act|investigate|observe|look|動く|探索する|観察する)",m,re.IGNORECASE):
         return None,"effect_unspecified"
     if re.fullmatch(r"(?:wait|pause|remain still|stay still|stay where I am)",m,re.IGNORECASE):
@@ -154,6 +155,11 @@ def bind(intent, visible, body_ready):
         side,part=(v.lower() for v in match.groups())
         endpoint={"part":side+("Toes" if part.startswith("toe") else "Hand"),"direction":"up"}
         action="body_effect"
+    elif intent.request is not None and (match := re.fullmatch(
+            r"(?i:take (?:(?:just |exactly |only )?one|a) step|step once) (forward|backward|backwards|back)",m,re.IGNORECASE)):
+        # Only an explicitly addressed, single-step goal; no path or motion here.
+        step_goal={"count":1,"direction":"forward" if match[1].lower()=="forward" else "back"}
+        action="step_effect"
     elif re.fullmatch(r"(?:change (?:(?:my|your|the) )?viewpoint|look from a different position|move to get a different view)",m,re.IGNORECASE):
         action="change_view"
     elif match := re.fullmatch(r"(?i:inspect|look at|observe) (?:(?i:the) )?([\w-]{1,100})",m):
@@ -163,9 +169,10 @@ def bind(intent, visible, body_ready):
         action="inspect"
     else:
         return None,"method_not_supported"
-    if action in {"sense_body","change_view","body_effect"} and not body_ready:
+    if action in {"sense_body","change_view","body_effect","step_effect"} and not body_ready:
         return None,"body_not_available"
     decision={"intent":action,"object":target,"purpose":intent.purpose}
     if body_part is not None:decision["body_sense_part"]=body_part
     if endpoint is not None:decision["endpoint_effect"]=endpoint
+    if step_goal is not None:decision["step_goal"]=step_goal
     return decision,"dispatched"

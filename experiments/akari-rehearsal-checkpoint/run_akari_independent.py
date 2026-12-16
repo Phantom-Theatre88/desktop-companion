@@ -29,6 +29,7 @@ from ghost_clock import wall_ms
 from ghost_goals import Focus
 from self_direction import propose, validate, UNAVAILABLE
 from nerva.open_intent import OwnIntent, bind as bind_own_intent, formulate as formulate_own_intent, formulate_body_request
+from nerva.step_evidence import step_effect
 from independent_experience import ExperienceIndex
 from view_memory import ViewMemory
 from body_learning import BodyLearning, numbers
@@ -245,6 +246,11 @@ class IndependentGhost(EmbodiedGhost):
         return history[:3]
 
     def receive(self, body):
+        if self.pending and self.pending[2].get('intent')=='step_effect':
+            if step_effect(self.pending[2],body,'none_reported') is None:
+                return False
+            self.pending=None
+            return True
         if self.pending and self.pending[2].get('intent')=='body_effect':
             command=self.pending[2]
             if (body.get('object')!=command['object'] or
@@ -469,7 +475,8 @@ def accept(ghost, body, command):
     if measured_gaze is not None:
         summary['head_orientation']=measured_gaze
     effect=(inspection_effect(command,body,receipt['intervention']) or
-            endpoint_effect(command,body,receipt['intervention']))
+            endpoint_effect(command,body,receipt['intervention']) or
+            step_effect(command,body,receipt['intervention']))
     if effect is not None:
         summary['intent_effect']=effect
     joint_readback=joint_sense_readback(command,body,receipt['intervention'])
@@ -505,6 +512,11 @@ def accept(ghost, body, command):
         handoff=command['intent_handoff']
         summary['intent_handoff']={**handoff,'character_frame':summary['world_status'],
             'issued_body_intent':handoff['state']=='dispatched' and command['intent']!='wait'}
+        if command.get('intent')=='step_effect':
+            summary['intent_handoff']['motor_execution']={
+                'step_no_controller':'not_executed_no_controller',
+                'step_guarded':'blocked',
+            }.get(summary['world_status'],'unconfirmed')
         if command.get('choice_source')=='nerva_handoff':
             summary.update(world_status=handoff['state'],verb=None)
     with ghost.memory.db as db:

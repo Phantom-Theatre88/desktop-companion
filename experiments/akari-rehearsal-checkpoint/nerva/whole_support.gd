@@ -350,3 +350,31 @@ func support_anchors_from_snapshot(state:Dictionary,before:Array[Vector3])->Dict
 	if contacts.get("left",{}).get("near_support",false):anchors.left=before[3]
 	if contacts.get("right",{}).get("near_support",false):anchors.right=before[4]
 	return anchors
+
+
+# Contact geometry for a locomotion objective, independent of motor commands.
+# An ankle, toe pivot and toe tip must all clear the floor to report release.
+# These are neutral-calibrated geometric probes, not sole pressure sensors.
+func step_probe(origins:Dictionary, start:Vector3, frame:Basis, elapsed:float)->Dictionary:
+	var hips:=frame.inverse()*(point("hips")-start)
+	var row:Dictionary={"t":elapsed,"hip":[hips.x,hips.y,hips.z]}
+	for side in ["left","right"]:
+		var toe:String=side+"Toes"
+		var ankle:String=side+"Foot"
+		if not actor.indices.has(toe) or not actor.indices.has(ankle):return {}
+		var toe_index:int=actor.indices[toe]
+		var tip:Variant=toe_tip(toe,toe_index)
+		if not tip is Vector3:return {}
+		var sites:Array[Vector3]=[point(ankle), point(toe), landmark(toe_index,tip)]
+		var gaps:Array[float]=[]
+		for j in sites.size():
+			var floor:=floor_below(sites[j])
+			if floor.is_empty():return {}
+			var key:="%s%d"%[side,j]
+			var distance:float=sites[j].y-float(floor.position.y)
+			if not origins.has(key):origins[key]=distance
+			gaps.append(distance-float(origins[key]))
+		var pos:=frame.inverse()*(sites[0]-start)
+		var toe_pos:=frame.inverse()*(sites[1]-start)
+		row[side]={"gaps":gaps,"ankle":[pos.x,pos.y,pos.z],"toe":[toe_pos.x,toe_pos.y,toe_pos.z]}
+	return row

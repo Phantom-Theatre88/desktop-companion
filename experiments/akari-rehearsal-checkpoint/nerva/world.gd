@@ -409,6 +409,13 @@ var whole:RefCounted
 var whole_sample:Dictionary={}
 var joint_sense_result:Dictionary={}
 var endpoint_result:Dictionary={}
+var step_floor_zero:Dictionary={}
+var step_trace:Array=[]
+var step_trace_next:=0.
+var step_frame:=Basis.IDENTITY
+var step_origin:=Vector3.ZERO
+var step_guard_reason:=""
+var step_trace_ready:=false
 var last_visible_view:Array=[]
 var trial_count:=5
 var world_layout:=""
@@ -1471,6 +1478,21 @@ func _process(raw_dt:float) -> void:
 			whole_sample={}
 			joint_sense_result={}
 			endpoint_result={}
+			step_floor_zero={}
+			step_trace=[]
+			step_trace_next=0.
+			step_guard_reason=""
+			step_trace_ready=false
+			if str(received.intent)=="step_effect" and whole!=null and autonomous_layout and motor_on and body_on:
+				var support:Dictionary=whole.sample_contact().get("floor_proxy",{})
+				step_trace_ready=bool(support.get("left",{}).get("near_support",false)) and bool(support.get("right",{}).get("near_support",false))
+				if step_trace_ready:
+					step_frame=avatar.global_basis.orthonormalized()
+					step_origin=whole.point("hips")
+					var first:Dictionary=whole.step_probe(step_floor_zero,step_origin,step_frame,0.)
+					step_trace_ready=not first.is_empty()
+					if step_trace_ready:step_trace.append(first)
+					step_trace_next=.045
 			begin_character_talk(received.get("character_talk",{}))
 			captured=0
 			timer=0.
@@ -1852,6 +1874,14 @@ func _process(raw_dt:float) -> void:
 					var achieved:Vector3=(baseline.inverse()*rig.get_bone_pose_rotation(joint)).get_euler()
 					body_sample={"angles_rad":[achieved.x,achieved.z],"hand_shift_m":[delta.x,delta.y,delta.z],"intervened":not motor_on or not body_on}
 		apply_constraints()
+		if str(received.intent)=="step_effect":
+			if not motor_on or not body_on:step_guard_reason="body_off"
+			elif new_cart_notice() or room_prop_contacts_body():step_guard_reason="body_protection"
+			if step_trace_ready and timer>=step_trace_next and step_trace.size()<60:
+				var foot_frame:Dictionary=whole.step_probe(step_floor_zero,step_origin,step_frame,timer)
+				if foot_frame.is_empty():step_trace_ready=false
+				else:step_trace.append(foot_frame)
+				step_trace_next=timer+.045
 		if social_on:
 			social_peak=maxf(social_peak,chest_before.angle_to(rig.get_bone_pose_rotation(indices["chest"])))
 		practice_meter.observe(dt)
@@ -2021,6 +2051,15 @@ func _process(raw_dt:float) -> void:
 				var relative:Vector3=objects[target]-avatar.position
 				inspection_view={"relative_m":[relative.x,relative.y,relative.z]}
 			if whole!=null:whole.finish_probe()
+			var step_readback:Dictionary={}
+			if str(received.intent)=="step_effect":
+				status="step_no_controller"
+				if not step_guard_reason.is_empty():status="step_guarded"
+				var final_frame:Dictionary=whole.step_probe(step_floor_zero,step_origin,step_frame,timer) if step_trace_ready else {}
+				step_readback={"controller":"unavailable","guard":step_guard_reason,"frames":step_trace if step_trace_ready else [],
+					"retained":final_frame,"direction":received.get("step_goal",{}).get("direction")}
+				if view_only:info.text+="\n身体→Ghost：一歩未実行。支持・離地・着地を計測。"
+
 			var viewpoint:Dictionary={}
 			if autonomous_layout and str(received.intent)=="change_view":
 				var kept:bool=whole_sample.get("persisted_position",false)
@@ -2040,7 +2079,7 @@ func _process(raw_dt:float) -> void:
 					"settled_s":room_prop_settled_at,"contact":room_prop_contact_observed}
 					if room_prop_blocked_at>=0. else {}},
 				"free_motion":free_readback,"body_feedback":body_feedback_rows.duplicate(true),"scope_outcome":scope_outcome,"unfamiliar_outcome":unfamiliar_outcome,"partner_outcome":partner_outcome,"revision_readback":seen_revision,"motor":physical,"locomotion":locomotion,"reflex":reflex.duplicate(true),"cart_gaze":gaze,"step":step,"id":received.id,"object":target,"world_status":status,
-				"endpoint_result":endpoint_result,
+				"endpoint_result":endpoint_result,"step_readback":step_readback,
 				"joint_sense_result":joint_sense_result if motor_on and body_on else {},
 				"viewpoint":viewpoint, "whole_sample":whole_sample if motor_on and body_on else {}, "body_sample":body_sample if motor_on and body_on else {},"inspection_view":inspection_view,"inspected_optics":optical_features(target) if status=="observed" and str(received.intent)=="inspect" else {},
 				"inspected_detail":("marks_in_range" if approach.detail_at(objects[DETAIL_ITEM]) else "marks_out_of_range") if autonomous_layout and target==DETAIL_ITEM and status=="observed" and str(received.intent)=="inspect" else null,
