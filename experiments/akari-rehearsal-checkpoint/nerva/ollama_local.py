@@ -26,6 +26,8 @@ SCHEMAS={
 
 
 def schema_for(grammar):
+    if grammar and 'physical-trial-reflection-contract' in grammar:
+        return _object(hypothesis=TEXT,evidence_key=TEXT,test=TEXT)
     if grammar and 'physical-goal-contract' in grammar:
         return _object(purpose={"anyOf":[{"type":"null"},TEXT]},
                        velocity_x={"anyOf":[{"type":"null"},{"type":"number","minimum":0,"maximum":.85}]})

@@ -45,3 +45,59 @@ targets, and measured contact slip are separate results. Thresholds in
 the experiment are diagnostic, not the LOCK acceptance criteria.
 No live Godot naturalness, general navigation, object recognition, or
 real-robot safety claim. The user-facing branch contains code only.
+
+## Ground reaction measurements
+
+The live screen displays solver ground-on-foot vectors in world coordinates.
+They are not foot pressure, torques, or a separate policy input.
+
+An optional `--physics-load-study` adds a training cost for per-foot upward
+ground reaction above 1.5 simulated bodyweights, inspired by the G1
+excess-force reward. Use a separate trial directory for this comparison.
+The threshold is diagnostic and not an approved safety limit; lower force
+alone is not better locomotion. The default still measures force without
+that additional reward.
+
+## Live training on macOS
+
+```sh
+AKARI_BRAIN_BACKEND=ollama OLLAMA_NO_CLOUD=1 mjpython run_akari_independent.py \
+    --physics-training --physics-live --physics-stage clear --physics-steps 65536 \
+    --cycles 1 --data-dir ./local-physics-trial
+```
+
+The window displays the first environment actually producing PPO training data.
+It is not the saved-model inspection above. When a rollout is optimized, the
+next rollout displays the changed policy hash and update count. The complete
+receipt records hashes before and after the batch. Eight unseen initial
+conditions with unseen floor friction are evaluated without training or
+assistance. The active viewer closes after this bounded live training batch.
+Closing the viewer requests that the active batch stop after the current tick.
+
+Optional `--physics-support-curriculum` follows the fading-assistance idea
+from [Yu, Turk and Liu](https://faculty.cc.gatech.edu/~turk/paper_pages/2018_symmetric_locomotion/).
+It applies no forward force and does not drive joint positions or dictate gait
+timing. It only reduces balance support after training rollouts meet the
+survival thresholds; a bounded run may finish without reaching zero.
+the value displayed is a percentage of the harness setting, not a percentage
+of bodyweight. Evaluation is always unassisted. Support may fail to improve
+behavior: measure completion, falls and contact slip, not just update count.
+
+## Trial and error across Brain, Ghost and NERVA
+
+Brain reconsiders a verified, comparable prior failure and generates a
+hypothesis and a next observation that could help test it. The hypothesis
+does not override measured facts or issue joint commands. Ghost stores
+facts separately from prior affect and hypotheses and recalls experience
+only for the same simulated body and a comparable observed situation.
+The resulting context-specific watchfulness is not a command to move
+or wait or a permanent mood change. Unknown and interrupted results
+are never used as evidence of success or failure.
+
+NERVA trains a candidate, compares it with the incumbent on matched
+previously unseen starts without external support, and only changes the
+active checkpoint when the promotion criteria justify it. An improvement
+in speed alone cannot excuse worse falls, contacts or sliding. A rejected
+candidate may change weights without changing AKARI's active controller.
+The matched held-out starts are a promotion test, not a final proof of
+transfer to the production body or to all environments.

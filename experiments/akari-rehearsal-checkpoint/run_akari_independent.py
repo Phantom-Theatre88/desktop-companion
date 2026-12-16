@@ -1094,6 +1094,10 @@ def main():
     p.add_argument('--headless', action='store_true')
     p.add_argument('--physics-training', action='store_true', help='AKARI Brain/Ghost with the developmental 3D physics body')
     p.add_argument('--physics-stage',choices=('clear','obstacle'),default='clear')
+    p.add_argument('--physics-live',action='store_true',help='show actual local PPO training, not replay')
+    p.add_argument('--physics-support-curriculum',action='store_true',help='fade non-propulsive balance assistance; evaluation is unassisted')
+    p.add_argument('--physics-steps',type=int,default=8192,help='physics samples per chosen intent')
+    p.add_argument('--physics-load-study',action='store_true',help='evaluate a separate excess-load reward experiment')
     p.add_argument('--project',help='same Ghost for text and body; prefix a directed body request with :体 ; audio off')
     p.add_argument('--work-only', action='store_true', help='process approved local file work without a model or character')
     p.add_argument('--cycles', type=int, default=0, help='limit for verification only; normally runs until stopped')
@@ -1112,8 +1116,15 @@ def main():
             p.error('physics-training accepts the developmental body only, not a room, work, or display mode')
         if not a.cycles:
             p.error('physics-training requires an explicit bounded --cycles')
+        if a.physics_steps<2048 or a.physics_steps>524288 or a.physics_steps%2048:
+            p.error('physics-steps must be a multiple of 2048 in 2048..524288')
+        if a.physics_live and (a.freeze_motor or a.headless):
+            p.error('physics-live is actual training; a frozen or headless run cannot be displayed as training')
+        if a.physics_support_curriculum and not a.physics_live:
+            p.error('balance curriculum requires visible training')
         from nerva.physics_training import run as physical_run
-        physical_run(folder, a.cycles, learn=not a.freeze_motor,stage=a.physics_stage)
+        physical_run(folder,a.cycles,learn=not a.freeze_motor,stage=a.physics_stage,
+                     load_study=a.physics_load_study,live=a.physics_live,steps=a.physics_steps,support_curriculum=a.physics_support_curriculum)
         return
     asyncio.run(work_only(folder) if a.work_only else run(folder,a.godot,a.headless,a.cycles,desk_project=a.project,
         rehearsal=a.rehearsal,free_body=a.free_body,meet_kim=a.meet_kim,original_room=a.original_room,motor_mode="frozen" if a.freeze_motor else "train"))
