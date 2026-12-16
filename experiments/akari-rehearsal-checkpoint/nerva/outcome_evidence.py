@@ -187,9 +187,16 @@ def evidence(command, actual):
                (revision.get("action")=="observe" and isinstance(revision.get("observed_target"),str)
                 and bool(revision["observed_target"]))) and measured(revision.get("applied_s"),0,75) is not None
 
+    endpoint=mapping(actual.get("endpoint_result"))
+    goal=mapping(command.get("endpoint_effect"))
+    arm_blocked=(command.get("intent")=="body_effect" and bool(command.get("object"))
+                 and all(actual.get(k)==command.get(k) for k in ("id","step","object"))
+                 and endpoint.get("part")==goal.get("part") and endpoint.get("object")==command.get("object")
+                 and endpoint.get("relation")==goal.get("relation")
+                 and endpoint.get("state")=="guarded" and endpoint.get("guard_reason")=="arm_clearance")
     if status == "cart_reflex" or reflex.get("source") == "protective_reflex" or gaze.get("movement_source") == "protective_reflex":
         intervention = "protective_reflex"
-    elif status == "viewpoint_guarded" or live.get("guard") is True or scope.get("guard_intervened") is True or unfamiliar.get("interlock") in ("lost_target", "physical_barrier", True):
+    elif arm_blocked or status == "viewpoint_guarded" or live.get("guard") is True or scope.get("guard_intervened") is True or unfamiliar.get("interlock") in ("lost_target", "physical_barrier", True):
         intervention = "safety_interlock"
     else:
         intervention = "none_reported"
@@ -241,6 +248,8 @@ def evidence(command, actual):
     else:
         credit = "not_established"
     world={"status":status,"event":event,"signal_s":cue_at,"stop_delay_s":stop_delay}
+    if arm_blocked:
+        world["physical_limit"]="arm_clearance"
     if evidence_of_prop:
         world["obstacle_observed"]=evidence_of_prop
     if type(prop.get("contact")) is bool:

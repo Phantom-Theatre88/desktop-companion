@@ -10,6 +10,20 @@ from test_akari_independent import BrainDouble
 
 
 class OutcomeEvidenceTest(unittest.TestCase):
+    def test_arm_guard_is_not_success_and_is_bound_to_current_object(self):
+        command={"id":"current","step":2,"object":"box","intent":"body_effect",
+                 "endpoint_effect":{"part":"leftHand","relation":"near_surface"}}
+        endpoint={"object":"box","part":"leftHand","relation":"near_surface",
+                  "state":"guarded","guard_reason":"arm_clearance"}
+        actual={"id":"current","step":2,"object":"box","world_status":"idle",
+                "constraints_ok":True,"endpoint_result":endpoint}
+        guarded=evidence(command,actual)
+        self.assertEqual(guarded["intervention"],"safety_interlock")
+        self.assertEqual(guarded["world"]["physical_limit"],"arm_clearance")
+        self.assertEqual(guarded["credit"],"intervened")
+        stale={**actual,"endpoint_result":{**endpoint,"object":"other"}}
+        self.assertNotIn("physical_limit",evidence(command,stale)["world"])
+
     def test_guard_and_world_interruption_are_separate_observations(self):
         command={"intent":"approach"}
         body={"world_status":"path_interrupted","constraints_ok":True,

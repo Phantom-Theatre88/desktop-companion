@@ -331,6 +331,7 @@ func _bounded_endpoint_jog(part:String,i:int,origin:Vector3,frame:Basis,target:V
 	return sample
 
 const HandSurface=preload("res://nerva/hand_contact.gd")
+const ArmClearance=preload("res://nerva/arm_clearance.gd")
 
 ## Small fixed-stance reach. This is a measured motor primitive, not a decision,
 ## a grasp, or a promise of whole-arm obstacle avoidance.
@@ -353,8 +354,14 @@ func approach_hand_surface(side:String,object_key:String,marker:MeshInstance3D,i
 	var target:Vector3=frame.inverse()*(nearest-tip).limit_length(minf(.035,before-.002))
 	var index:int=actor.indices.get(side+"IndexDistal",-1)
 	if index<0:return {"state":"unavailable"}
+	var arm_before:=ArmClearance.sample(actor,side)
 	var result:=_bounded_endpoint_jog(side+"Hand",index,tip,frame,target,intensity)
 	if result.get("state")!="measured":return result
+	var guards:=boxes.duplicate()
+	if not guards.has(marker):guards.append(marker)
+	if ArmClearance.crossed(arm_before,ArmClearance.sample(actor,side),guards):
+		finish_probe()
+		return {"state":"guarded","guard_reason":"arm_clearance"}
 	var after:Variant=HandSurface.fingertip(actor,side)
 	if not after is Vector3:
 		finish_probe()
@@ -517,6 +524,7 @@ func jog_finger_pair(pads:Node3D, destinations:Dictionary, boxes:Array=[])->Dict
 		return {"state":"unavailable"}
 	var points:Dictionary=pads.positions()
 	if points.size()!=2:return {"state":"unavailable"}
+	var arm_before:=ArmClearance.sample(actor,pads.side)
 	var fingers:=["thumb","index"]
 	var residuals:Array[Vector3]=[]
 	var before:=0.
@@ -588,6 +596,9 @@ func jog_finger_pair(pads:Node3D, destinations:Dictionary, boxes:Array=[])->Dict
 		offsets[key].append(values[j])
 	var motion:=jog(offsets)
 	if motion.get("intervened",true):return {"state":"guarded"}
+	if ArmClearance.crossed(arm_before,ArmClearance.sample(actor,pads.side),boxes):
+		finish_probe()
+		return {"state":"guarded","guard_reason":"arm_clearance"}
 	var applied:Dictionary=pads.positions()
 	if applied.size()!=2:
 		finish_probe()

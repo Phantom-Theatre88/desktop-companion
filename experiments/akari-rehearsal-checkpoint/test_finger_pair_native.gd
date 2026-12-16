@@ -1,6 +1,7 @@
 extends SceneTree
 const Stage=preload("res://live_stage.gd")
 const Whole=preload("res://nerva/whole_support.gd")
+const Clearance=preload("res://nerva/arm_clearance.gd")
 const Pads=preload("res://nerva/finger_contact_pads.gd")
 
 class RigStage extends Stage:
@@ -65,6 +66,20 @@ func run()->void:
 				quit(6)
 				return
 		shield.free()
+		# Block only the forearm; both finger paths have ample clearance.
+		var arm:=Clearance.sample(stage,side)
+		var elbow_middle:Vector3=(arm[1]+arm[2])*.5
+		var barrier:=AABB(elbow_middle-Vector3.ONE*.002,Vector3.ONE*.004)
+		for item in initial.values():
+			if barrier.grow(.020).has_point(item):
+				quit(9)
+				return
+		var denied:=controller.jog_finger_pair(pads,desired,[barrier])
+		var unchanged:=pads.positions()
+		if denied.get("guard_reason")!="arm_clearance" or not unchanged.index.is_equal_approx(initial.index) or not unchanged.thumb.is_equal_approx(initial.thumb):
+			quit(10)
+			return
+		print("ARM_SWEEP_BLOCKED ",side," no committed fingertip displacement")
 		pads.free()
 	print("FINGER_PAIR_NATIVE_OK")
 	quit()
