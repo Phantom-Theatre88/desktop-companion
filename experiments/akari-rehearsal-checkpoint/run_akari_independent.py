@@ -20,6 +20,7 @@ from brain_boundary import expression_style
 from nerva.conversation import Inbox
 from akari_desk import Partner, handle_input, DESK_CONTEXT_TOKENS
 from nerva.scene_awareness import snapshot as scene_snapshot, read_scene, SceneTracks
+from nerva.outcome_evidence import hand_contact_readback
 from nerva.notion_memory import MemoryUnavailable
 from nerva import talk as nerva_talk
 from ghost_core import SemanticEvent, HeartSnapshot
@@ -533,6 +534,9 @@ def accept(ghost, body, command):
             and ghost.last_scene and ghost.last_scene.get("interrupted_goal")):
         # A pause is a decision, not a fabricated body failure; no route replay.
         summary["reconsidered_interrupted_goal"]=True
+    hand_surface=hand_contact_readback(command,body,ghost.last_scene or {},receipt["intervention"])
+    if hand_surface:
+        summary["hand_surface_evidence"]=hand_surface
     joint_readback=joint_sense_readback(command,body,receipt['intervention'])
     if joint_readback is not None:
         summary['joint_sense']=joint_readback

@@ -404,6 +404,8 @@ var rest_weight:=0.
 var gesture_peak:=0.
 var social_peak:=0.
 var body_sample:Dictionary={}
+const HandContact=preload("res://nerva/hand_contact.gd")
+var hand_contact_samples:Dictionary={}
 const WholeSupport=preload("res://nerva/whole_support.gd")
 var whole:RefCounted
 var whole_sample:Dictionary={}
@@ -1537,6 +1539,7 @@ func _process(raw_dt:float) -> void:
 			whole_sample={}
 			joint_sense_result={}
 			endpoint_result={}
+			hand_contact_samples.clear()
 			step_floor_zero={}
 			step_trace=[]
 			step_trace_next=0.
@@ -1951,6 +1954,17 @@ func _process(raw_dt:float) -> void:
 					var achieved:Vector3=(baseline.inverse()*rig.get_bone_pose_rotation(joint)).get_euler()
 					body_sample={"angles_rad":[achieved.x,achieved.z],"hand_shift_m":[delta.x,delta.y,delta.z],"intervened":not motor_on or not body_on}
 		apply_constraints()
+		if autonomous_layout and motor_on and body_on and str(received.intent)=="body_effect" and timer>.12:
+			var side:="left" if str(received.get("endpoint_effect",{}).get("part","")).begins_with("leftHand") else "right" if str(received.get("endpoint_effect",{}).get("part","")).begins_with("rightHand") else ""
+			if not side.is_empty():
+				for key in object_markers:
+					if not object_is_visible(str(key),true):continue
+					var marker:MeshInstance3D=object_markers.get(key)
+					var readback:=HandContact.observe(self,side,str(key),marker)
+					if readback.is_empty():continue
+					var old:Dictionary=hand_contact_samples.get(key,{})
+					if old.is_empty() or absf(float(readback.gap_m))<absf(float(old.gap_m)):
+						hand_contact_samples[key]=readback
 		if speaker_goal!=null and speaker_goal.running():
 			speaker_goal.tick(dt,observed_speaker(target),step_space_is_observed_clear,motor_on and body_on)
 		if speaker_goal!=null:
@@ -2205,7 +2219,7 @@ func _process(raw_dt:float) -> void:
 					"settled_s":room_prop_settled_at,"contact":room_prop_contact_observed}
 					if room_prop_blocked_at>=0. else {}},
 				"free_motion":free_readback,"body_feedback":body_feedback_rows.duplicate(true),"scope_outcome":scope_outcome,"unfamiliar_outcome":unfamiliar_outcome,"partner_outcome":partner_outcome,"revision_readback":seen_revision,"motor":physical,"locomotion":locomotion,"reflex":reflex.duplicate(true),"cart_gaze":gaze,"step":step,"id":received.id,"object":target,"world_status":status,
-				"endpoint_result":endpoint_result,"step_readback":step_readback,
+				"endpoint_result":endpoint_result,"hand_contact_samples":hand_contact_samples.values(),"step_readback":step_readback,
 				"joint_sense_result":joint_sense_result if motor_on and body_on else {},
 				"viewpoint":viewpoint, "whole_sample":whole_sample if motor_on and body_on else {}, "body_sample":body_sample if motor_on and body_on else {},"inspection_view":inspection_view,"inspected_optics":optical_features(target) if status=="observed" and str(received.intent)=="inspect" else {},
 				"inspected_detail":("marks_in_range" if approach.detail_at(objects[DETAIL_ITEM]) else "marks_out_of_range") if autonomous_layout and target==DETAIL_ITEM and status=="observed" and str(received.intent)=="inspect" else null,

@@ -225,3 +225,24 @@ def for_ghost(actual, receipt):
     if status in {"observed","acknowledged"}:
         return {**actual, "world_status":"not_aligned"}
     return actual
+
+
+
+def hand_contact_readback(command, body, seen, intervention):
+    """Report geometry only; a proximity receipt cannot prove touch or grasp."""
+    effect=command.get("endpoint_effect") or {}
+    side={"leftHand":"leftIndexTipProxy","rightHand":"rightIndexTipProxy"}.get(effect.get("part"))
+    if (side is None or command.get("intent")!="body_effect" or intervention!="none_reported"
+            or body.get("constraints_ok") is not True or any(body.get(k)!=command.get(k) for k in ("id","step","object"))):
+        return []
+    witnessed={x.get("id") for x in seen.get("visible",[]) if x.get("visibility")=="visible"}
+    rows=body.get("hand_contact_samples")
+    if not isinstance(rows,list):return []
+    result=[]
+    for row in rows[:16]:
+        if not isinstance(row,dict) or row.get("part")!=side or not isinstance(row.get("object"),str) or row["object"] not in witnessed:continue
+        gap=measured(row.get("gap_m"),-.25,4.)
+        if gap is None:continue
+        state="surface_proxy" if abs(gap)<=.006 else ("penetrating" if gap<0. else "separated")
+        result.append({"object":row["object"],"part":side,"gap_m":gap,"state":state,"force_n":None})
+    return result
