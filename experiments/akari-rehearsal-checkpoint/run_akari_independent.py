@@ -504,6 +504,7 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
         token = secrets.token_hex(8)
         ghost = IndependentGhost(folder/'ghost.sqlite3')
         ghost.learn_body=motor_mode=='train'
+        if motor_mode=='baseline':ghost.whole.tutor=None
         walking = MotorPractice(ghost.memory.db,motor_mode,version=7)
         tracking = CartPractice(ghost.memory.db,motor_mode)
         free_practice=FreePractice(ghost.memory.db) if free_body else None

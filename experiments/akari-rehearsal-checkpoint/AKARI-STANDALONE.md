@@ -307,3 +307,27 @@ NERVAは実際の床面へのレイと足先、腰から支持を推定し、保
 実測を分ける。結果を同じGhostに保存し、試したことのない入力の予測と、
 学習した反応を使う次の入力の生成に使う。これは接地・支持の近似で、荷重や
 摩擦、実際の床反力を測ったものではない。自由移動・指先での指示・Step 1完了は未達。
+
+### Step 1: examples teach the body, not the choice
+
+`nerva/cmu_kinetic_lesson.json` contains only aggregate, symmetric
+six-channel variation from 69_01 / 69_30 / 16_11 / 16_13. It has neither
+a frame sequence nor root position, fitted animation, navigation answer,
+or a rehearsed action menu. These are corresponding pitch channels, not
+a retargeted or anatomically validated skeleton. The prior makes some
+exploratory joint increments co-vary; independent exploration remains
+and the prior's weight falls as actual Character outcomes accumulate.
+Only measured, accepted outcomes may enter the same Ghost's experience.
+The baseline switch excludes the prior; a frozen run does not add experience.
+
+Locally regenerate from the corresponding degree, fully specified AMC files
+by passing those four files to
+`python -m nerva.kinetic_tutor --output nerva/cmu_kinetic_lesson.json`.
+Original AMC files are not included. The data used in this project was obtained
+from [CMU Graphics Lab Motion Capture Database](https://mocap.cs.cmu.edu/).
+The database was created with funding from NSF EIA-0196217.
+
+Step 1 still requires AKARI to initiate and sustain its own use of the body
+in the original room, see/feel the result, and reuse the experience later.
+This statistical lesson is not evidence of natural gait, persistent travel,
+or shorter time to autonomous movement.

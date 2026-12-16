@@ -3,6 +3,7 @@ import json
 import math
 import random
 from .body_learning import numbers
+from .kinetic_tutor import INDICES, installed_tutor
 
 AXES=14
 EFFECTS=15
@@ -12,6 +13,7 @@ class WholeBody:
     def __init__(self, db, rng=None):
         self.db=db
         self.rng=rng or random.SystemRandom()
+        self.tutor=installed_tutor()
         with db:
             db.execute("""CREATE TABLE IF NOT EXISTS whole_body_effects(
                 id TEXT PRIMARY KEY, inputs TEXT NOT NULL, effect TEXT NOT NULL)""")
@@ -20,6 +22,16 @@ class WholeBody:
         return self.db.execute("SELECT COUNT(*) FROM whole_body_effects").fetchone()[0]
 
     def explore(self):
+        # The lesson biases early leg coordination only. Upper-body exploration
+        # and self-measured inverse control are unchanged; prior draws flatten
+        # as this body accumulates its own observations.
+        if self.tutor is not None and self.rng.random()<.72/(1.+self.count()/24.):
+            result=[0.]*AXES
+            for k,v in zip(INDICES,self.tutor.draw(self.rng)):
+                result[k]=v
+            upper=self.rng.randrange(8)
+            result[upper]=round(self.rng.uniform(-CAP,CAP),4)
+            return result
         # Sparse independent values keep early exploration bounded. No list
         # of moves, directions or anatomical sequences is sampled.
         result=[0.]*AXES
