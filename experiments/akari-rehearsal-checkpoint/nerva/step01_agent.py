@@ -9,6 +9,7 @@ import json
 import math
 import secrets
 import numpy as np
+from .experiential_reasoning import infer,counterfactual_options
 
 OUTCOMES=("task","natural","economy")
 ACTORS=("brain","ghost")
@@ -142,6 +143,22 @@ class ExperienceActor:
         else:i=max(range(len(options)),key=lambda i:scores[i])
         return {"index":i,"predicted":vals[i],"why":"learned context-action values"}
 
+    def explain_and_invent(self,body,actor,scene,current):
+        rows=self.db.execute("""SELECT id,x,y FROM akari_step01_actor_replay
+                     WHERE body=? AND actor=? ORDER BY rowid DESC LIMIT 40""",(body,actor))
+        keys=list(current); cases=[]
+        now=np.asarray(scene,dtype=float)
+        for uid,x,y in rows:
+            v=np.asarray(json.loads(x),dtype=float)
+            if np.linalg.norm((v[:16]-now)[[0,2,3,4,5,7]])>.35:continue
+            if actor=="brain" and v[17]!=1.:continue
+            cases.append({"id":uid,"context":body,"source":"measured",
+                          "factors":{k:float(z) for k,z in zip(keys,v[16:])},
+                          "result":dict(zip(OUTCOMES,json.loads(y)))})
+        bounds={k:(0.,.85 if k=="proposed_pace" else 1.) for k in current}
+        return {"explanations":infer(cases,body),
+                "untried_tests":counterfactual_options(current,bounds,cases,body)}
+
     def ghost_attention(self,body,scene,heart,*,explore):
         """Generate mixes of attention, not movement or externally fixed takes."""
         attention=_number(heart.get("attention"))
@@ -149,8 +166,11 @@ class ExperienceActor:
         comfort=_number(heart.get("comfort"))
         base=np.array([attention,curiosity,1.-comfort])
         rng=np.random.default_rng(secrets.randbits(64))
-        generated=[np.clip(base+rng.normal(0,.12,3),0.,1.) for _ in range(10)]
+        keys=("focus","interest","caution")
+        active=self.explain_and_invent(body,"ghost",scene,dict(zip(keys,map(float,base))))
+        generated=[np.array([p["test"][k] for k in keys]) for p in active["untried_tests"]]
+        generated.extend(np.clip(base+rng.normal(0,.12,3),0.,1.) for _ in range(4))
         options=[[*map(float,a),0.,0.,0.,0.,0.] for a in generated]
         selected=self.choose(body,"ghost",scene,options,explore=explore)
         choice=options[selected["index"]]
-        return {"allocation":choice[:3],"action_features":choice,"prediction":selected["predicted"]}
+        return {"allocation":choice[:3],"action_features":choice,"prediction":selected["predicted"],"reasoning_from_experience":active}

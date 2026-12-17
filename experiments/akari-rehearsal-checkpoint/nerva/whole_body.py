@@ -4,6 +4,7 @@ import math
 import random
 from .body_learning import numbers
 from .kinetic_tutor import INDICES, installed_tutor
+from .motor_reasoning import solve_from_experience
 
 AXES=14
 EFFECTS=15
@@ -42,6 +43,7 @@ class WholeBody:
         self.db=db
         self.rng=rng or random.SystemRandom()
         self.tutor=installed_tutor()
+        self.latest_motor_explanation=None
         with db:
             db.execute("""CREATE TABLE IF NOT EXISTS whole_body_effects(
                 id TEXT PRIMARY KEY, inputs TEXT NOT NULL, effect TEXT NOT NULL)""")
@@ -95,6 +97,7 @@ class WholeBody:
         return [round(sum(a*w[i][j] for i,a in enumerate(command)),5) for j in range(EFFECTS)] if w else None
 
     def plan(self,state=None,*,seeking_view=False):
+        self.latest_motor_explanation=None
         state=stance_state(state)
         data=self._nearby(state)
         if len(data)<14 or self.rng.random()<.42:return self.explore(),None
@@ -112,11 +115,20 @@ class WholeBody:
                 (lambda y:math.hypot(y[0],y[2])-.55*max(math.hypot(y[9],y[11]),
                                                         math.hypot(y[12],y[14])))(estimate(x))))
             aim=estimate(cmd)
+            if math.hypot(aim[0],aim[2])>=.004:
+                inferred=solve_from_experience(data,aim,CAP,seed=self.rng.randrange(2**24))
+                if inferred:
+                    self.latest_motor_explanation=inferred
+                    return inferred["command"],aim
             return cmd,aim if math.hypot(aim[0],aim[2])>=.004 else None
         rows=sorted(data[:48],key=lambda row:-row[2])[:16]
         (_,x,_),(_,y,_)=self.rng.sample(rows,2)
         t=self.rng.uniform(.25,.75)
         goal=[round(t*a+(1.-t)*b,5) for a,b in zip(x,y)]
+        inferred=solve_from_experience(data,goal,CAP,seed=self.rng.randrange(2**24))
+        if inferred:
+            self.latest_motor_explanation=inferred
+            return inferred["command"],goal
         rate=.55/(.002+sum(v*v for row in w for v in row))
         cmd=[0.]*AXES
         for _ in range(65):
@@ -169,6 +181,9 @@ class WholeBody:
         if start_ctx is not None:anchor["measured_stance_conditioning"]=True
         if physical['persisted_position']:
             anchor.update(start_origin_m=start,end_origin_m=end)
+        reason=self.latest_motor_explanation
+        if reason is not None and reason["command"]!=command:reason=None
         return {'intervened':False,'saved':saved,'inputs':command,'observed_m':actual,'support_geometry':anchor,
+                'motor_hypothesis':reason,
                 'prediction_m':predicted,'learned_samples':self.count()}
 

@@ -127,6 +127,11 @@ def run(folder,cycles,*,learn=True,stage="clear",load_study=False,brain_factory=
                     heart["attention"]=round(.65*heart["attention"]+.35*allocation[0],3)
                     heart["own_learning_focus"]={"attention":allocation[0],"curiosity":allocation[1],
                                                  "caution":allocation[2]}
+                    heart["experience_hypotheses"]=ghost_choice["reasoning_from_experience"]["explanations"][:3]
+                    last_velocity=(recalled["latest"].get("goal") if recalled else None)
+                    if type(last_velocity) in (float,int):
+                        sensors["brain_comparable_experience"]=learners.explain_and_invent(
+                            identity,"brain",shared_state,{"proposed_pace":last_velocity})
                 if ghost.runtime.action in ("sleep","drowsy") or ghost.runtime.sleepiness>.75:
                     evidence={"state":"held_for_rest","attempted":False}
                 else:
