@@ -445,6 +445,10 @@ async def decide(ghost, brain, seen, previous, uid, *, body_request=None):
         packet['body_sense_limits']={'floor_contact':None,'load_or_pressure':None}
         packet['estimated_support']=seen.get('whole_support')
         packet['whole_body_experience_count']=ghost.whole.count()
+    actor=getattr(ghost,"step01_room",None) if body_request is None else None
+    if actor is None and getattr(ghost,"step01_room",None):
+        ghost.step01_room.pending=None
+    feedback_ready=(actor.think(seen,packet["heart"],packet) if actor is not None else False)
     if body_request is not None:
         # Operator-directed checking is separate from self-initiated action.
         engine=lambda data:formulate_body_request(brain,data,body_request)
@@ -454,7 +458,17 @@ async def decide(ghost, brain, seen, previous, uid, *, body_request=None):
         engine=lambda data:formulate_own_intent(brain,data,natural=seen.get('ocular_actuation') is True)
     else:
         engine=lambda data:propose(brain,data)
-    ghost.proposal=await asyncio.to_thread(engine,packet)
+    draft=await asyncio.to_thread(engine,packet)
+    if actor is not None and isinstance(draft,OwnIntent):
+        candidates=[draft]
+        if feedback_ready and draft.valid and draft.purpose and memo['priority']!='human_safety':
+            contrast={**packet,"own_candidate_open_to_revision":draft.receipt("considered_not_executed"),
+                       "trial_design":"Consider another way to reach the same purpose if genuinely useful; keep the first if evidence supports it."}
+            alt=await asyncio.to_thread(engine,contrast)
+            if isinstance(alt,OwnIntent) and alt!=draft and alt.purpose==draft.purpose:
+                candidates.append(alt)
+        draft=actor.choose(uid,candidates)
+    ghost.proposal=draft
     try:
         answer=ghost.dispatch(seen,max(wall_ms(),ghost._event_wall),uid)
         ghost.last_scene=seen
@@ -653,6 +667,9 @@ def accept(ghost, body, command):
             }.get(summary['world_status'],'unconfirmed')
         if command.get('choice_source')=='nerva_handoff':
             summary.update(world_status=handoff['state'],verb=None)
+    learner=getattr(ghost,"step01_room",None)
+    if learner is not None and learner.learn(command,receipt,effect):
+        summary["step01_experience_learned"]=True
     with ghost.memory.db as db:
         db.execute("INSERT OR REPLACE INTO independent_outcome VALUES (1,?)",
                    (json.dumps(summary,ensure_ascii=False),))
@@ -752,6 +769,9 @@ async def run(folder, godot, headless, cycles, brain_factory=BrainEngine, media_
         with Inbox(folder) as box:clear_interrupted(box)
         token = secrets.token_hex(8)
         ghost = IndependentGhost(folder/'ghost.sqlite3')
+        if not rehearsal and not free_body and motor_mode=="train":
+            from nerva.step01_room import RoomLearning
+            ghost.step01_room=RoomLearning(ghost.memory.db)
         ghost.learn_body=motor_mode=='train'
         if motor_mode=='baseline':ghost.whole.tutor=None
         walking = MotorPractice(ghost.memory.db,motor_mode,version=7)

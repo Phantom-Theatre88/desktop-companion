@@ -66,7 +66,7 @@ class HypothesisBook:
                                 "still_unexplained":round(surprise,4)}
         return levels
 
-def parse_plan(brain_reply, context_rows, previous_goal, interests):
+def parse_plan(brain_reply, context_rows, previous_goal, interests, pick=None):
     hypotheses=brain_reply.get("hypotheses")
     if not isinstance(hypotheses,list) or len(hypotheses)!=2:
         raise ValueError("need two genuine competing explanations")
@@ -90,19 +90,21 @@ def parse_plan(brain_reply, context_rows, previous_goal, interests):
         else:
             sane=all(0.<=x<=METRICS[metric] for x in p)
         if not sane:continue
-        if finite(previous_goal) and abs(v-previous_goal)<.015:continue
+        # Repeating an independently successful option is legitimate.
+        if finite(previous_goal) and abs(v-previous_goal)<.015 and pick is None:continue
         n=sum(abs(v-r["plan"]["velocity_x"])<.025 and metric==r["plan"]["metric"] for r in context_rows)
         separation=abs(p[0]-p[1])/METRICS[metric]
         if separation<.025:continue
         attention=interests.get(metric,{}).get("still_unexplained",0.)
         ranked.append((separation/(1+n)+.2*min(1.,attention),{
-           "velocity_x":round(float(v),3),"metric":metric,"predictions":p,"why":why,
+           "velocity_x":round(float(v),3),"metric":metric,"predictions":p,"why":why,"information":separation,
            "hypotheses":[{"claim":h.strip()} for h in hypotheses]}))
     groups={m:[r for r in ranked if r[1]["metric"]==m] for m in METRICS}
     grouped=[g for g in groups.values() if len({r[1]["velocity_x"] for r in g})>=2]
     if not grouped:
         raise ValueError("no two different valid investigations")
-    return max((r for g in grouped for r in g),key=lambda r:r[0])[1]
+    choices=[r[1] for r in sorted((r for g in grouped for r in g),key=lambda r:r[0],reverse=True)]
+    return pick(choices) if pick is not None else choices[0]
 
 PLAN_GRAMMAR=r'''root ::= "{" ws "\"hypotheses\"" ws ":" ws "[" ws str ws "," ws str ws "]" ws "," ws "\"tests\"" ws ":" ws "[" ws test ws "," ws test (ws "," ws test)? (ws "," ws test)? ws "]" ws "}"
 test ::= "{" ws "\"why\"" ws ":" ws str ws "," ws "\"velocity_x\"" ws ":" ws num ws "," ws "\"metric\"" ws ":" ws str ws "," ws "\"predictions\"" ws ":" ws "[" ws num ws "," ws num ws "]" ws "}"
@@ -111,7 +113,7 @@ num ::= "-"? [0-9]+ ("." [0-9]+)?
 ws ::= [ \t\n\r]*
 akari-active-trial-contract ::= "valid"'''
 
-def design_trial(brain,context,senses,recalled,book):
+def design_trial(brain,context,senses,recalled,book,pick=None):
     last=recalled["latest"]
     history=book.experience(context)
     interests=book.attention(context)
@@ -121,7 +123,7 @@ def design_trial(brain,context,senses,recalled,book):
           "ghost_attention":interests,"available_measurements":list(METRICS)}
     prompt=("Reason from the prior outcome, whether successful, unsuccessful, or unexpected. What two different explanations "
             "fit the measured movement and falls? Use short, concrete hypotheses about the body's interaction with its goal. "
-            "Invent two desired velocities other than the previous one, in 0-0.85 m/s, to tell the explanations apart. "
+            "Propose two different desired velocities in 0-0.85 m/s. Keeping one previous value as a comparison is allowed if the earlier outcome gives a reason. "
             "Use the SAME measured quantity for both tests so their results are comparable. "
             "Each test's why is a sentence explaining which observed difference would discriminate, not a label. "
             "Each predictions array holds your two contrasting predictions, one per explanation. "
@@ -134,4 +136,4 @@ def design_trial(brain,context,senses,recalled,book):
     values=json.loads(output["content"])
     if not isinstance(values,dict) or set(values)!={"hypotheses","tests"}:
         raise ValueError("invalid Brain investigation")
-    return {"from_experience_id":last["id"],**parse_plan(values,history,last.get("goal"),interests)}
+    return {"from_experience_id":last["id"],**parse_plan(values,history,last.get("goal"),interests,pick=pick)}

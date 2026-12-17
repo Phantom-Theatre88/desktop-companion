@@ -59,10 +59,11 @@ class ReciprocalExperienceTest(unittest.TestCase):
                         "candidate_after":result,"after":result,"held_out_seeds":list(range(8)),
                         "candidate_weight_sha256":"synthetic","state":"goal_met" if good else "goal_not_met"}
         with tempfile.TemporaryDirectory() as root:
-            rs=run(Path(root),2,brain_factory=Brain,learner_factory=Body,natural_corpus="synthetic-context-only")
+            rs=run(Path(root),2,brain_factory=Brain,learner_factory=Body,natural_corpus="synthetic-context-only",learn=False)
         self.assertEqual(rs[0]["goal_velocity_x"],.2)
         self.assertEqual(rs[1]["goal_velocity_x"],.14)
         self.assertEqual(set(rs[1]["three_role_learning"]),set(ROLES))
+        self.assertEqual(rs[1]["brain_ghost_choice_updated"],{"brain":True,"ghost":True})
         self.assertIn("reciprocal_own_experience",Brain.prompts[-1])
         self.assertIsNone(Body.contexts[0]["experience_expectation"])
         self.assertIsNotNone(Body.contexts[1]["experience_expectation"])

@@ -16,6 +16,7 @@ from .trial_error import TrialMemory, decide_promotion, observed_context
 from .trial_reasoning import HypothesisBook, design_trial
 from .step01_role_memory import Experience
 from .reciprocal_experience import ReciprocalExperience,state_vector,returned
+from .step01_agent import ExperienceActor,brain_action
 
 from run_akari_independent import BrainEngine, IndependentGhost, SemanticEvent, wall_ms
 
@@ -74,6 +75,7 @@ def run(folder,cycles,*,learn=True,stage="clear",load_study=False,brain_factory=
             hypotheses=HypothesisBook(db)
             values=Experience(db)
             reciprocity=ReciprocalExperience(db)
+            learners=ExperienceActor(db)
             prior=db.execute("SELECT data FROM nerva_physical_experience ORDER BY rowid DESC LIMIT 1").fetchone()
             previous=json.loads(prior[0]) if prior else None
             if not legacy_fixture:
@@ -115,6 +117,16 @@ def run(folder,cycles,*,learn=True,stage="clear",load_study=False,brain_factory=
                     sensors["reciprocal_brain_expectation"]=reciprocity.predict(
                         "brain",identity,state_vector(sensors,heart,body=from_body,ghost=ghost_forecast))["prediction"]
                 role_views=None
+                action_choices=None
+                ghost_choice=None
+                shared_state=None
+                if threeway:
+                    shared_state=state_vector(sensors,heart,body=from_body,ghost=ghost_forecast)
+                    ghost_choice=learners.ghost_attention(identity,shared_state,heart,explore=learn)
+                    allocation=ghost_choice["allocation"]
+                    heart["attention"]=round(.65*heart["attention"]+.35*allocation[0],3)
+                    heart["own_learning_focus"]={"attention":allocation[0],"curiosity":allocation[1],
+                                                 "caution":allocation[2]}
                 if ghost.runtime.action in ("sleep","drowsy") or ghost.runtime.sleepiness>.75:
                     evidence={"state":"held_for_rest","attempted":False}
                 else:
@@ -122,7 +134,12 @@ def run(folder,cycles,*,learn=True,stage="clear",load_study=False,brain_factory=
                         needs_reconsideration=bool(recalled and (threeway or
                             (recalled["latest_failure"] and recalled["latest"]["outcome"]=="goal_not_met")))
                         if needs_reconsideration:
-                            reflection=design_trial(brain,evidence_context,sensors,recalled,hypotheses)
+                            def choose_own(alternatives):
+                                pick=learners.choose(identity,"brain",shared_state,
+                                      [brain_action(c) for c in alternatives],explore=learn)
+                                return {**alternatives[pick["index"]],"learned_outcomes":pick["predicted"]}
+                            reflection=design_trial(brain,evidence_context,sensors,recalled,hypotheses,
+                                                      pick=choose_own if threeway else None)
                             purpose=recalled["latest"]["purpose"]
                             velocity=reflection["velocity_x"]
                         else:
@@ -141,6 +158,8 @@ def run(folder,cycles,*,learn=True,stage="clear",load_study=False,brain_factory=
                                     "brain":state_vector(sensors,heart,goal=velocity,body=from_body,ghost=ghost_forecast),
                                     "ghost":state_vector(sensors,heart,goal=velocity,body=from_body),
                                     "nerva":state_vector(sensors,heart,goal=velocity,body=from_body,ghost=ghost_forecast)}
+                                action_choices={"brain":brain_action(reflection or {"velocity_x":velocity}),
+                                                "ghost":ghost_choice["action_features"]}
                                 body.set_learning_context(need_to_observe=heart.get("attention",0.),
                                     experience_expectation=(ghost_forecast or {}).get("natural"),
                                     intended=velocity)
@@ -161,6 +180,10 @@ def run(folder,cycles,*,learn=True,stage="clear",load_study=False,brain_factory=
                     real_outcome=returned(evidence) if role_views else None
                     if real_outcome is not None:
                         receipt["three_role_learning"]=reciprocity.fit(uid,identity,role_views,real_outcome)
+                        receipt["brain_ghost_choice_updated"]={role:learners.learn(
+                               uid,identity,role,shared_state,action_choices[role],real_outcome,
+                               predecessor=(recalled["latest"]["id"] if recalled else None))
+                               for role in ("brain","ghost")}
                     with db:
                         db.execute("INSERT INTO nerva_physical_experience VALUES (?,?)",
                                    (uid,json.dumps(receipt,ensure_ascii=False,allow_nan=False)))
