@@ -57,6 +57,9 @@ def step_effect(command, actual, intervention):
     advance=axis*(final["hip"][2]-start["hip"][2])
     physical={"samples":len(trace),"hip_advance_m":round(advance,4),"whole_foot_clearance_m":clearance,
               "floor_contact":"geometry_only"}
+    prior=raw.get("learned_reference")
+    if isinstance(prior,dict) and prior.get("role")=="phase_confirmation_prior_not_replay":
+        physical["learned_reference"]=prior
     if raw.get("controller")!="active":
         return {**result,**physical,"state":"not_achieved","reason":raw.get("controller_reason") or "no_continuous_step_controller"}
     if raw.get("controller_reason"):

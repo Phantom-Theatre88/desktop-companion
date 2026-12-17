@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "provenance": "trained_policy_measured",
+  "source": "https://huggingface.co/tdoublee2002/sac-Humanoid-v5/tree/7f1f8b1fec2ed2ec6f83b7babe55de4da5c4d273",
+  "source_sha256": "cd7ddfdfc8303be6f2f98f055107f32eaa9708eec3182c890c0a3dc46a1e9483",
+  "runs": [
+    {
+      "seed": 17,
+      "fell": false,
+      "sample_s": 6.750000000000145,
+      "forward_m": 10.723626988446972,
+      "measured_contacts": 54,
+      "median_speed": 1.8678472242075492
+    },
+    {
+      "seed": 101,
+      "fell": false,
+      "sample_s": 6.750000000000145,
+      "forward_m": 11.43527911176514,
+      "measured_contacts": 55,
+      "median_speed": 1.9409092436222095
+    },
+    {
+      "seed": 1988,
+      "fell": false,
+      "sample_s": 6.750000000000145,
+      "forward_m": 10.58215445082131,
+      "measured_contacts": 58,
+      "median_speed": 1.8874632509769729
+    },
+    {
+      "seed": 2021,
+      "fell": false,
+      "sample_s": 6.750000000000145,
+      "forward_m": 10.7555726810309,
+      "measured_contacts": 55,
+      "median_speed": 1.8932237889321673
+    },
+    {
+      "seed": 20042,
+      "fell": false,
+      "sample_s": 6.750000000000145,
+      "forward_m": 11.299751961034758,
+      "measured_contacts": 56,
+      "median_speed": 1.9043822930618386
+    },
+    {
+      "seed": 20045,
+      "fell": false,
+      "sample_s": 6.750000000000145,
+      "forward_m": 11.040573897921497,
+      "measured_contacts": 55,
+      "median_speed": 1.911595859893156
+    }
+  ],
+  "n_alternate": 36,
+  "halfcycle_median_s": 0.15000000000000568,
+  "teacher_rate_hz": 6.666666666666414,
+  "median_speed_m_s": 1.9247167185599898,
+  "mean_support_feet": 0.6146632566069906
+}

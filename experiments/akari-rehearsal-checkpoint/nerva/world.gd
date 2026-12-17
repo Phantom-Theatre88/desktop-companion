@@ -553,7 +553,17 @@ func observed_speaker(id:String)->Dictionary:
 func step_space_is_observed_clear(at:Vector3)->bool:
 	# Actual collision probes within the current room. Do not treat unknown
 	# floor or collisions as free just because a motor objective exists.
-	if not autonomous_layout or whole==null or whole.floor_below(at).is_empty():return false
+	if not autonomous_layout or whole==null:return false
+	if whole.floor_below(at).is_empty():
+		# Root centre can be on a seam between exact floorboard meshes while
+		# both real supporting feet are over the same level. Require measured
+		# surfaces on BOTH sides; a hole or floor edge remains unavailable.
+		var offset:=avatar.global_basis.orthonormalized().x*.060
+		var left_hit:Dictionary=whole.floor_below(at-offset)
+		var right_hit:Dictionary=whole.floor_below(at+offset)
+		if left_hit.is_empty() or right_hit.is_empty():return false
+		if absf(float(left_hit.position.y)-float(right_hit.position.y))>.008:return false
+		if absf(at.y-float(left_hit.position.y))>.055 or absf(at.y-float(right_hit.position.y))>.055:return false
 	if restored_room and not restored_room.clear_body_shift(avatar.global_position,at):return false
 	var xz:=Vector2(at.x,at.z)
 	if room_prop and room_prop.visible:
@@ -571,6 +581,14 @@ func step_space_is_observed_clear(at:Vector3)->bool:
 		var pos:Vector3=objects[key]
 		if xz.distance_to(Vector2(pos.x,pos.z))<(.43 if key=="visitor" or room_people.has(key) else .24):return false
 	return true
+
+func step_foot_space_is_observed_clear(a:Vector3,b:Vector3,toe_offset:Vector3)->bool:
+	if not restored_room or whole==null or whole.floor_below(a).is_empty() or whole.floor_below(b).is_empty():return false
+	if room_prop and room_prop.visible:
+		# Do not bypass a dynamic prop or the existing protection path.
+		return step_space_is_observed_clear(b)
+	if new_cart_notice():return false
+	return restored_room.clear_foot_shift(a,b,toe_offset)
 
 var os_rehearsal:=false
 const FreeMotor=preload("res://nerva/free_motor.gd")
@@ -1933,7 +1951,9 @@ func _process(raw_dt:float) -> void:
 						step_trace.append(first)
 						step_recent_floor=first
 						directed_step=SupportStep.new(self,whole,motor)
-						directed_step.start(received.get("step_goal",{}),first,step_space_is_observed_clear)
+						var verified_foot_space:=Callable()
+						if restored_room:verified_foot_space=step_foot_space_is_observed_clear
+						directed_step.start(received.get("step_goal",{}),first,step_space_is_observed_clear,Vector3.ZERO,INF,verified_foot_space)
 					step_trace_next=.045
 			begin_character_talk(received.get("character_talk",{}))
 			captured=0
@@ -2625,7 +2645,8 @@ func _process(raw_dt:float) -> void:
 				var final_frame:Dictionary=whole.step_probe(step_floor_zero,step_origin,step_frame,timer) if step_trace_ready else {}
 				step_readback={"controller":controller,"guard":step_guard_reason if not step_guard_reason.is_empty() else body_guard,
 					"controller_reason":motor_note,"frames":step_trace if step_trace_ready else [],
-					"retained":final_frame,"direction":received.get("step_goal",{}).get("direction")}
+					"retained":final_frame,"direction":received.get("step_goal",{}).get("direction"),
+					"learned_reference":directed_step.reference_receipt() if directed_step!=null else {}}
 				if view_only:info.text+="\n身体→Ghost：支持・離地・着地を計測。"
 
 

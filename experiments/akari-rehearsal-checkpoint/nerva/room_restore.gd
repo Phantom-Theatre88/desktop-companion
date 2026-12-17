@@ -257,3 +257,18 @@ func clear_body_shift(start:Vector3,end:Vector3)->bool:
 			var b:=end+Vector3.UP*float(h)
 			if expanded.has_point(b) or expanded.intersects_segment(a,b)!=null:return false
 	return true
+
+func clear_foot_shift(a:Vector3,b:Vector3,toe_offset:Vector3)->bool:
+	# Ankle and actual toe swept below the shin. The body sweep is still
+	# checked independently as a torso; do not put its volume above an ankle.
+	if toe_offset.length()>.35:return false
+	for box in occluders:
+		if box.end.y<=.08:continue
+		var shield:=box.grow(.055)
+		for t in [0.,.5,1.]:
+			var tip:=toe_offset*float(t)
+			var from:=a+tip
+			var to:=b+tip
+			if shield.has_point(from) or shield.has_point(to) or shield.intersects_segment(from,to)!=null:
+				return false
+	return true

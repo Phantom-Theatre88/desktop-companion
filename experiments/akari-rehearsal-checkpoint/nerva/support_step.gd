@@ -29,11 +29,41 @@ var guard:=""
 var reason:=""
 var elapsed:=0.
 var rejected_age:=0.
+var support_confirm_s:=0.
+var support_observed_s:=0.
+var learned_contact_prior:Dictionary={}
+var foot_space:Callable
+
+func reference_receipt()->Dictionary:
+	return learned_contact_prior.duplicate()
+
+func load_contact_prior()->void:
+	var path:="res://nerva/step02-motor-reference.json"
+	if not FileAccess.file_exists(path):return
+	var parsed:Variant=JSON.parse_string(FileAccess.get_file_as_string(path))
+	if not parsed is Dictionary or parsed.get("version")!=1 or parsed.get("provenance")!="trained_policy_measured":return
+	var rolls:Variant=parsed.get("runs",[])
+	if not rolls is Array or rolls.size()<4:return
+	var verified_runs:=0
+	for trial in rolls:
+		if trial is Dictionary and trial.get("fell",true)==false and float(trial.get("sample_s",0.))>=5.:
+			verified_runs+=1
+	if verified_runs<4 or int(parsed.get("n_alternate",0))<10:return
+	var halfcycle:=float(parsed.get("halfcycle_median_s",-1.))
+	if not is_finite(halfcycle) or halfcycle<.12 or halfcycle>.85:return
+	# Use the measured trained step-to-step interval only as a contact
+	# confirmation prior. Never impose a teacher's raw stride or pose sequence
+	# on a differently rigged body, and never skip AKARI's own sensors.
+	support_confirm_s=halfcycle
+	learned_contact_prior={"source":str(parsed.get("source","")),"source_sha256":str(parsed.get("source_sha256","")),
+		"measured_contact_check_s":support_confirm_s,"teacher_trials":verified_runs,"role":"phase_confirmation_prior_not_replay"}
+
 
 func _init(s:Node3D,w:RefCounted,m:RefCounted)->void:
 	stage=s
 	whole=w
 	motor=m
+	load_contact_prior()
 
 func on_floor(frame_sample:Dictionary, side:String)->bool:
 	var gaps:Array=frame_sample.get(side,{}).get("gaps",[])
@@ -55,7 +85,8 @@ func reach_slack(side:String, feet:Vector3, root:Vector3, max_len:float)->float:
 	var hip:Vector3=whole.point(side+"UpperLeg")+(root-origin)
 	return max_len-(feet-hip).length()
 
-func start(goal:Dictionary,start_sample:Dictionary,valid_space:Callable, observed_direction:=Vector3.ZERO, range_limit:=INF)->void:
+func start(goal:Dictionary,start_sample:Dictionary,valid_space:Callable, observed_direction:=Vector3.ZERO, range_limit:=INF, verified_foot_space:=Callable())->void:
+	foot_space=verified_foot_space
 	if goal.get("count")!=1 or not goal.get("direction") in ["forward","back"]:return
 	if not on_floor(start_sample,"left") or not on_floor(start_sample,"right") or motor.swing_side!="":
 		reason="initial_support_not_verified"
@@ -86,6 +117,7 @@ func start(goal:Dictionary,start_sample:Dictionary,valid_space:Callable, observe
 	var span:=minf(clampf(.17*limited,.085,.145),range_limit)
 	release_height=clampf(.067*limited,.039,.062)
 	var best:=-INF
+	var attempted_checks:Array=[]
 	for support in SIDES:
 		var swing:="right" if support=="left" else "left"
 		var side_shift:float=(Vector3(initial[support])-body).dot(frame.x)
@@ -94,12 +126,16 @@ func start(goal:Dictionary,start_sample:Dictionary,valid_space:Callable, observe
 		var under:=origin+frame.x*clampf(side_shift,-.115,.115)-Vector3.UP*.024
 		var fixed_toe:Vector3=whole.point(support+"Toes")
 		var side_residual:float=absf((fixed_toe-(body+under-origin)).dot(frame.x))
-		if side_residual>.038 or not valid_space.call(under):continue
+		var under_clear:bool=valid_space.call(under)
+		if side_residual>.038 or not under_clear:
+			attempted_checks.append({"foot":support,"lateral_residual_m":side_residual,"under_clear":under_clear})
+			continue
 		var length:=span
 		while length>=.061:
 			var land:Vector3=initial[swing]+direction*length
 			var ground:=floor_height(land)
 			if not is_finite(ground) or absf(ground-float(floor_initial[swing]))>.018:
+				attempted_checks.append({"foot":support,"length_m":length,"landing_floor_gap":ground if is_finite(ground) else "unknown"})
 				length-=.017
 				continue
 			land.y+=ground-float(floor_initial[swing])
@@ -108,8 +144,17 @@ func start(goal:Dictionary,start_sample:Dictionary,valid_space:Callable, observe
 			var slack:=minf(
 				minf(reach_slack(support,initial[support],under,max_len[support]),reach_slack(swing,above,under,max_len[swing])),
 				minf(reach_slack(support,initial[support],end,max_len[support]),reach_slack(swing,land,end,max_len[swing])))
-			var path_ok:bool=(valid_space.call(land) and valid_space.call(above) and valid_space.call(end)
-				and valid_space.call(origin.lerp(end,.5)) and valid_space.call(Vector3(initial[swing]).lerp(land,.5)))
+			var foot_initial:=Vector3(initial[swing])
+			var toe_offset:Vector3=whole.point(swing+"Toes")-foot_initial
+			var foot_ok:bool
+			if foot_space.is_valid():
+				foot_ok=foot_space.call(foot_initial,above,toe_offset) and foot_space.call(above,land,toe_offset)
+			else:
+				foot_ok=valid_space.call(land) and valid_space.call(above) and valid_space.call(foot_initial.lerp(land,.5))
+			var path_ok:bool=(foot_ok and valid_space.call(end) and valid_space.call(origin.lerp(end,.5)))
+			attempted_checks.append({"foot":support,"length_m":length,"slack_m":slack,"path_clear":path_ok,"foot_clear":foot_ok,
+				"root_end_clear":valid_space.call(end),"root_mid_clear":valid_space.call(origin.lerp(end,.5)),
+				"foot_start":str(foot_initial),"foot_land":str(land),"foot_top":str(above)})
 			if slack>=-.0002 and path_ok:
 				var score:float=length*.9+slack*.35-absf(side_shift)*.24
 				if score>best:
@@ -117,6 +162,7 @@ func start(goal:Dictionary,start_sample:Dictionary,valid_space:Callable, observe
 					motion={"support":support,"swing":swing,"align":under,"landing":land,"end":end,"reach_margin":slack}
 			length-=.017
 	if motion.is_empty():
+		print("AKARI_STEP02_CONSTRAINTS "+JSON.stringify(attempted_checks))
 		reason="no_reachable_supported_landing"
 		return
 	var toe:Vector3=whole.point(str(motion.support)+"Toes")
@@ -162,7 +208,9 @@ func tick(dt:float,last:Dictionary,space:Callable,enabled:bool)->void:
 			root_goal=motion.align
 			swing_goal=initial[swing]
 			if root_position.distance_to(root_goal)<.003 and on_floor(last,support):
-				next_phase="release"
+				support_observed_s+=dt
+				if support_observed_s>=support_confirm_s:next_phase="release"
+			else:support_observed_s=0.
 		"release":
 			root_goal=motion.align
 			swing_goal=Vector3(initial[swing])+Vector3.UP*release_height
@@ -196,7 +244,8 @@ func tick(dt:float,last:Dictionary,space:Callable,enabled:bool)->void:
 				next_phase="settled"
 	var root_next:=seek(root_position,root_goal,.25,dt)
 	var foot_next:=seek(swing_position,swing_goal,.30,dt)
-	if phase!="brake" and (not space.call(root_next) or not space.call(foot_next)):
+	var foot_ok:bool=foot_space.call(swing_position,foot_next,whole.point(swing+"Toes")-whole.point(swing+"Foot")) if foot_space.is_valid() else space.call(foot_next)
+	if phase!="brake" and (not space.call(root_next) or not foot_ok):
 		protect("occupied")
 		return
 	root_position=root_next
