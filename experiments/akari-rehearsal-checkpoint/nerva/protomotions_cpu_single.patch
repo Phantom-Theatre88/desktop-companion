@@ -1,0 +1,46 @@
+--- a/protomotions/launch/training.py
++++ b/protomotions/launch/training.py
+@@ -426,6 +426,8 @@
+     from lightning.fabric import Fabric
+ 
+     fabric_config = FabricConfig(
++        accelerator="cpu" if args.simulator == "mujoco" else "gpu",
++        **({"strategy": "auto"} if args.simulator == "mujoco" else {}),
+         devices=args.ngpu,
+         num_nodes=args.nodes,
+         loggers=loggers,
+--- a/protomotions/agents/base_agent/agent.py
++++ b/protomotions/agents/base_agent/agent.py
+@@ -507,7 +507,10 @@
+         # Save environment checkpoint for unique task IDs
+         task_id = self.env.get_task_id()
+         per_rank_task_id = [None for _ in range(self.fabric.world_size)]
+-        dist.all_gather_object(per_rank_task_id, task_id)
++        if self.fabric.world_size == 1:
++            per_rank_task_id[0] = task_id
++        else:
++            dist.all_gather_object(per_rank_task_id, task_id)
+ 
+         rank_to_task_id = {}
+         seen_task_ids = set()
+@@ -552,8 +555,9 @@
+         hs_tensor = torch.tensor(
+             int(new_high_score), device=self.device, dtype=torch.long
+         )
+-        gathered = [torch.zeros_like(hs_tensor) for _ in range(dist.get_world_size())]
+-        dist.all_gather(gathered, hs_tensor)
++        gathered = [hs_tensor] if self.fabric.world_size == 1 else [torch.zeros_like(hs_tensor) for _ in range(self.fabric.world_size)]
++        if self.fabric.world_size > 1:
++            dist.all_gather(gathered, hs_tensor)
+         assert all(
+             g.item() == gathered[0].item() for g in gathered
+         ), "New high score flag should be the same across all ranks."
+@@ -577,7 +581,7 @@
+                 f"Model saved to {save_dir / 'score_based.ckpt'}"
+             )
+ 
+-        dist.barrier()
++        self.fabric.barrier()
+         self.fabric.call("on_save_checkpoint_end", self)
+ 
+     # -----------------------------
