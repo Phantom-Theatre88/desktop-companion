@@ -26,7 +26,8 @@ def verify_source(root):
 
 
 def train_command(root, *, robot, motion_file, name, simulator, num_envs,
-                  batch_size, steps, config_only=False, scenes_file=None):
+                  batch_size, steps, config_only=False, scenes_file=None,
+                  recipe="baseline", checkpoint=None, seed=0):
     root = verify_source(root)
     motion_file = Path(motion_file).resolve(strict=True)
     if not motion_file.is_file():
@@ -37,13 +38,22 @@ def train_command(root, *, robot, motion_file, name, simulator, num_envs,
         raise ValueError("Invalid local experiment name")
     if min(num_envs, batch_size, steps) <= 0:
         raise ValueError("Positive training budget required")
+    if recipe not in {"baseline", "host"}:
+        raise ValueError("Unknown learning recipe")
+    if recipe == "host" and (simulator != "mujoco" or num_envs != 1):
+        raise ValueError("HoST adapter currently requires one MuJoCo environment")
+    if checkpoint is not None:
+        checkpoint = Path(checkpoint).resolve(strict=True)
     # Explicitly supplied body; never silently substitute G1/SMPL for AKARI.
     cmd = [sys.executable, "-m", "protomotions.train_agent",
            "--robot-name", robot, "--simulator", simulator,
-           "--experiment-path", str(Path(__file__).with_name("protomotions_amp.py").resolve()),
+           "--experiment-path", str(Path(__file__).with_name("protomotions_host.py" if recipe == "host" else "protomotions_amp.py").resolve()),
            "--motion-file", str(motion_file), "--experiment-name", name,
            "--num-envs", str(num_envs), "--batch-size", str(batch_size),
            "--training-max-steps", str(steps), "--headless", "true"]
+    cmd += ["--seed", str(seed)]
+    if checkpoint is not None:
+        cmd += ["--checkpoint", str(checkpoint)]
     if scenes_file is not None:
         cmd += ["--scenes-file", str(Path(scenes_file).resolve(strict=True))]
     if config_only:
@@ -147,14 +157,19 @@ def main():
     p.add_argument("--batch-size", type=int, required=True)
     p.add_argument("--steps", type=int, required=True)
     p.add_argument("--scenes", type=Path)
+    p.add_argument("--recipe", choices=["baseline","host"], default="baseline")
+    p.add_argument("--checkpoint", type=Path)
+    p.add_argument("--seed", type=int, default=0)
     p.add_argument("--train", action="store_true", help="Start actual learning; default only builds config")
     a=p.parse_args()
     if a.train and a.motions.stat().st_size == 0:
         p.error("Learning requires a nonempty, authorized motion corpus")
     train(a.source, robot=a.robot, motion_file=a.motions, name=a.name,
           simulator=a.simulator, num_envs=a.num_envs, batch_size=a.batch_size,
-          steps=a.steps, config_only=not a.train, scenes_file=a.scenes)
+          steps=a.steps, config_only=not a.train, scenes_file=a.scenes,
+          recipe=a.recipe, checkpoint=a.checkpoint, seed=a.seed)
 
 
 if __name__ == "__main__":
     main()
+
