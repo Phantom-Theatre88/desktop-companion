@@ -46,7 +46,9 @@ def agent_config(robot_cfg, env_cfg, args):
                                      num_out=robot_cfg.number_of_actions))
     critic = replace(model.critic, in_keys=keys)
     cfg = replace(base, model=replace(model, actor=actor, critic=critic),
-                  evaluator=EvaluatorConfig(score_key=None))
+                  evaluator=EvaluatorConfig(score_key=None),
+                  amp_parameters=replace(base.amp_parameters,
+                      discriminator_batch_size=min(base.amp_parameters.discriminator_batch_size, args.batch_size)))
     # Keep upstream discriminator and separate critic, optimization, reward mixture.
     # No success label is issued until paired external evaluations have been performed.
     return cfg
@@ -56,3 +58,4 @@ def apply_inference_overrides(configs, args):
     from nerva.protomotions_native import BrainTargetConfig
     configs.env.control_components["target"].command_source = BrainTargetConfig()
     configs.env.recovery_reset.recovery_prob = 0.0
+
