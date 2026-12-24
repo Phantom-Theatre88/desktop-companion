@@ -7,7 +7,8 @@ a=argparse.ArgumentParser()
 a.add_argument('--trace',required=True,type=Path)
 a.add_argument('--out',required=True,type=Path)
 a.add_argument('--fps',type=int,default=30)
-a.add_argument('--after-label',default='512 training steps')
+a.add_argument('--after-label',default='AFTER / 512 training steps')
+a.add_argument('--before-label',default='BEFORE / 0 updates')
 args=a.parse_args()
 d=np.load(args.trace)
 origin=d['origin']; goal=d['goal']; parents=d['parents']
@@ -27,7 +28,7 @@ with iio.get_writer(dest,fps=args.fps,codec='libx264',quality=8,pixelformat='yuv
         p.text((32,20),'NERVA / measured physics rollout',font=f26,fill='#f0f5fa')
         p.text((32,55),'SOMA23 - 66 controlled axes | same fallen pose, same XY goal | seed 31',font=f15,fill='#b3c4d2')
         p.line((500,95,500,475),fill='#334653',width=2)
-        for label,cx,color,title in [('before',210,'#67b9f3','BEFORE  /  0 updates'),('after',710,'#f6b664','AFTER  /  '+args.after_label)]:
+        for label,cx,color,title in [('before',210,'#67b9f3',args.before_label),('after',710,'#f6b664',args.after_label)]:
             x0=cx-175
             p.text((x0,100),title,font=f20,fill=color)
             arr=d[label]; j=min(i,len(arr)-1); xyz=arr[j]
@@ -47,3 +48,4 @@ with iio.get_writer(dest,fps=args.fps,codec='libx264',quality=8,pixelformat='yuv
         p.text((32,530),'Recorded body positions only; not a rendered AKARI character or successful recovery.',font=f15,fill='#b3c4d2')
         w.append_data(np.asarray(im))
 print(dest,dest.stat().st_size)
+
