@@ -1,0 +1,178 @@
+{
+  "31": {
+    "previous": {
+      "steps": 255,
+      "initial_hip": 0.14233610033988953,
+      "max_hip": 0.3968161914897987,
+      "final_hip": 0.062167174315950834,
+      "max_head_clearance": 0.48246151844607343,
+      "final_head_clearance": -0.05649141176899175,
+      "stable_seconds": 0.0,
+      "standing_success": false,
+      "goal_distance": 0.4925321398513225,
+      "action_rate_rms": 0.08640377968549728,
+      "absolute_joint_work_estimate_j": 13415.512462446755,
+      "force_free": true
+    },
+    "before": {
+      "steps": 255,
+      "initial_hip": 0.14233610033988953,
+      "max_hip": 0.32182529405371424,
+      "final_hip": 0.051908965793013906,
+      "max_head_clearance": 0.4548566463761974,
+      "final_head_clearance": 0.09539329804916764,
+      "stable_seconds": 0.0,
+      "standing_success": false,
+      "goal_distance": 0.8970546881171902,
+      "action_rate_rms": 0.03571508079767227,
+      "absolute_joint_work_estimate_j": 6620.775735700876,
+      "force_free": true
+    },
+    "after": {
+      "steps": 255,
+      "initial_hip": 0.14233610033988953,
+      "max_hip": 0.3636750955436449,
+      "final_hip": 0.05162202575186116,
+      "max_head_clearance": 0.3654406304272675,
+      "final_head_clearance": 0.07042087668232005,
+      "stable_seconds": 0.0,
+      "standing_success": false,
+      "goal_distance": 0.5441451411505336,
+      "action_rate_rms": 0.030153414234519005,
+      "absolute_joint_work_estimate_j": 5422.534510335223,
+      "force_free": true
+    }
+  },
+  "47": {
+    "previous": {
+      "steps": 255,
+      "initial_hip": 0.24642090499401093,
+      "max_hip": 0.7401427680096173,
+      "final_hip": 0.05149804433484015,
+      "max_head_clearance": 0.5647874137817965,
+      "final_head_clearance": -0.030607994850401193,
+      "stable_seconds": 0.0,
+      "standing_success": false,
+      "goal_distance": 1.6476044667498737,
+      "action_rate_rms": 0.08423615992069244,
+      "absolute_joint_work_estimate_j": 15845.849387344122,
+      "force_free": true
+    },
+    "before": {
+      "steps": 255,
+      "initial_hip": 0.24642090499401093,
+      "max_hip": 0.7889876232594535,
+      "final_hip": 0.05118110325616853,
+      "max_head_clearance": 0.7762066811772406,
+      "final_head_clearance": 0.05887351486324918,
+      "stable_seconds": 0.0,
+      "standing_success": false,
+      "goal_distance": 1.4604725973717938,
+      "action_rate_rms": 0.045738182961940765,
+      "absolute_joint_work_estimate_j": 10085.261874067339,
+      "force_free": true
+    },
+    "after": {
+      "steps": 255,
+      "initial_hip": 0.24642090499401093,
+      "max_hip": 0.6913832907491853,
+      "final_hip": 0.051540558241590116,
+      "max_head_clearance": 0.3902535689374599,
+      "final_head_clearance": 0.06664224326220763,
+      "stable_seconds": 0.0,
+      "standing_success": false,
+      "goal_distance": 1.5563010888619762,
+      "action_rate_rms": 0.041370194405317307,
+      "absolute_joint_work_estimate_j": 8154.442540309617,
+      "force_free": true
+    }
+  },
+  "99": {
+    "previous": {
+      "steps": 255,
+      "initial_hip": 0.17571072280406952,
+      "max_hip": 0.6618320286897365,
+      "final_hip": 0.051866807865439866,
+      "max_head_clearance": 0.7248043416355843,
+      "final_head_clearance": -0.00876594640556344,
+      "stable_seconds": 0.0,
+      "standing_success": false,
+      "goal_distance": 1.2529442572026517,
+      "action_rate_rms": 0.08580336719751358,
+      "absolute_joint_work_estimate_j": 18578.54181886788,
+      "force_free": true
+    },
+    "before": {
+      "steps": 255,
+      "initial_hip": 0.17571072280406952,
+      "max_hip": 0.8480771837653157,
+      "final_hip": 0.05159035676652698,
+      "max_head_clearance": 0.8378913564139122,
+      "final_head_clearance": 0.061849915680541045,
+      "stable_seconds": 0.0,
+      "standing_success": false,
+      "goal_distance": 1.59765440841103,
+      "action_rate_rms": 0.04826479032635689,
+      "absolute_joint_work_estimate_j": 12447.296443866597,
+      "force_free": true
+    },
+    "after": {
+      "steps": 255,
+      "initial_hip": 0.17571072280406952,
+      "max_hip": 0.6998509282697835,
+      "final_hip": 0.14425881385165973,
+      "max_head_clearance": 0.4574402184786873,
+      "final_head_clearance": 0.08702939663829984,
+      "stable_seconds": 0.0,
+      "standing_success": false,
+      "goal_distance": 1.37602064322779,
+      "action_rate_rms": 0.03744231536984444,
+      "absolute_joint_work_estimate_j": 9603.302146647009,
+      "force_free": true
+    }
+  },
+  "132": {
+    "previous": {
+      "steps": 255,
+      "initial_hip": 0.09877844899892807,
+      "max_hip": 0.2834351134732572,
+      "final_hip": 0.05097949638255369,
+      "max_head_clearance": 0.32930558640234103,
+      "final_head_clearance": 0.020307497615950576,
+      "stable_seconds": 0.0,
+      "standing_success": false,
+      "goal_distance": 0.9448936194876659,
+      "action_rate_rms": 0.07849212735891342,
+      "absolute_joint_work_estimate_j": 14108.7752514803,
+      "force_free": true
+    },
+    "before": {
+      "steps": 255,
+      "initial_hip": 0.09877844899892807,
+      "max_hip": 0.26556089464087557,
+      "final_hip": 0.05177069259929131,
+      "max_head_clearance": 0.26280080174315057,
+      "final_head_clearance": 0.09506795350647788,
+      "stable_seconds": 0.0,
+      "standing_success": false,
+      "goal_distance": 0.7426027261025961,
+      "action_rate_rms": 0.03663618117570877,
+      "absolute_joint_work_estimate_j": 7314.144124699424,
+      "force_free": true
+    },
+    "after": {
+      "steps": 255,
+      "initial_hip": 0.09877844899892807,
+      "max_hip": 0.304266836431884,
+      "final_hip": 0.05160816632804703,
+      "max_head_clearance": 0.24080950718674513,
+      "final_head_clearance": 0.024492281384463105,
+      "stable_seconds": 0.0,
+      "standing_success": false,
+      "goal_distance": 0.9070032729239967,
+      "action_rate_rms": 0.027322830632328987,
+      "absolute_joint_work_estimate_j": 4759.865447793895,
+      "force_free": true
+    }
+  }
+}
